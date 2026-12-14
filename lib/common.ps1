@@ -74,10 +74,19 @@ function Resolve-DeviceSerial {
 
     if (-not [string]::IsNullOrWhiteSpace($Config.Settings.DeviceSerial)) { return $Config.Settings.DeviceSerial }
 
-    $raw = & $AdbPath devices
-    $devices = @($raw | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] })
+    $raw = @(& $AdbPath devices | Select-Object -Skip 1 | Where-Object { -not [string]::IsNullOrWhiteSpace("$_") })
+    $devices = @($raw | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] })
     if ($devices.Count -eq 1) { return $devices[0] }
-    if ($devices.Count -eq 0) { throw '没有在线设备。确认 USB 调试或无线调试已连接。' }
+    if ($devices.Count -eq 0) {
+        # 只剩 offline / unauthorized 的条目时，「没有在线设备」会误导人以为没插线。
+        $offline = @($raw | Where-Object { $_ -match '\soffline' } | ForEach-Object { ($_ -split '\s+')[0] })
+        $unauthorized = @($raw | Where-Object { $_ -match '\sunauthorized' } | ForEach-Object { ($_ -split '\s+')[0] })
+        $hint = ''
+        if ($offline.Count -gt 0) { $hint += ("已连接的 " + ($offline -join ', ') + ' 处于 offline（无线调试常见：重连后旧连接没释放）。先 `adb reconnect offline`，不行就 `adb disconnect` 再 `adb connect <IP:端口>`。') }
+        if ($unauthorized.Count -gt 0) { $hint += ("设备 " + ($unauthorized -join ', ') + ' 未授权，手机上点「允许 USB 调试」。') }
+        if ([string]::IsNullOrWhiteSpace($hint)) { throw '没有在线设备。确认 USB 调试或无线调试已连接。' }
+        throw $hint
+    }
     throw ("有多台设备在线（" + ($devices -join ', ') + '），请在 config/local.psd1 里指定 DeviceSerial。')
 }
 
