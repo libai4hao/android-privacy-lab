@@ -28,7 +28,7 @@
     追加「可动作性」小节：只对 categories.psd1 里写了 Action 的已知进程给动作，不推断未知进程。
 
 .EXAMPLE
-    .\scripts\Invoke-Analyze.ps1 -Export "D:\tmp\export-20261214-2200" -Out .\out\report.md
+    .\scripts\Invoke-Analyze.ps1 -Export "<导出目录或 zip>" -Out .\out\report.md
 .EXAMPLE
     .\scripts\Invoke-Analyze.ps1 -Export .\tmp\export-1 -Out .\out\report-today.md -Start 2026-12-14
 #>
