@@ -524,21 +524,35 @@ function Import-JiumiExport {
     $raw = Join-Path $dir 'raw'
 
     # 每张表统计时直接点名的列。加列不影响解析，缺列才报错。
+    # 路径相对解压目录：6 张表在 raw/ 下，sessions.csv 与 raw/ 同级——写错层级时
+    # Test-Path 永远 False，校验会静默全跳过（SelfTest 有对应的防回归断言）。
     $schemas = @{
-        'accesses.csv'       = @('time', 'op', 'uid', 'package', 'count', 'result')
-        'calls.csv'          = @('time', 'uid', 'process', 'interface', 'method', 'count', 'state')
-        'connections.csv'    = @('time', 'uid', 'protocol', 'address', 'port', 'sockets')
-        'dns.csv'            = @('time', 'uid', 'domain')
-        'process_starts.csv' = @('time', 'process')
-        'monitor_events.csv' = @('time', 'state', 'reason')
-        '../sessions.csv'    = @('start', 'covered_minutes', 'interruptions')
+        'raw/accesses.csv'       = @('time', 'op', 'uid', 'package', 'count', 'result')
+        'raw/calls.csv'          = @('time', 'uid', 'process', 'interface', 'method', 'count', 'state')
+        'raw/connections.csv'    = @('time', 'uid', 'protocol', 'address', 'port', 'sockets')
+        'raw/dns.csv'            = @('time', 'uid', 'domain')
+        'raw/process_starts.csv' = @('time', 'process')
+        'raw/monitor_events.csv' = @('time', 'state', 'reason')
+        'sessions.csv'           = @('start', 'covered_minutes', 'interruptions')
     }
     foreach ($name in $schemas.Keys) {
         $csvPath = Join-Path $dir ($name -replace '/', '\')
         if (-not (Test-Path -LiteralPath $csvPath)) { continue }
-        $probe = @(Import-Csv -LiteralPath $csvPath -Encoding UTF8 -TotalCount 1)
-        if ($probe.Count -eq 0) { continue }
-        Test-CsvColumns -Path $name -Required $schemas[$name] -FirstRow $probe[0]
+        # 只探测表头，不全量读：Import-Csv 没有 -TotalCount（那是 Get-Content 的），
+        # 而"读一行数据 + ConvertFrom-Csv"在数据行首列恰好有重复值时会炸（列名重复）。
+        # 直接 StreamReader 读头两行、手动拆表头，行为只依赖格式本身。
+        $reader = [System.IO.StreamReader]::new($csvPath, [System.Text.Encoding]::UTF8)
+        try {
+            $headerLine = $reader.ReadLine()
+            $firstLine = $reader.ReadLine()
+        } finally {
+            $reader.Dispose()
+        }
+        if (-not $headerLine) { continue }   # 空文件，走各统计函数自己的判空。
+        $columns = @("$headerLine".TrimStart([char]0xFEFF) -split ',')
+        if (-not $firstLine) { continue }   # 只有表头没有数据行，同上。
+        $probe = ($firstLine | ConvertFrom-Csv -Header $columns)
+        Test-CsvColumns -Path $name -Required $schemas[$name] -FirstRow $probe
     }
 
     $accesses = @()

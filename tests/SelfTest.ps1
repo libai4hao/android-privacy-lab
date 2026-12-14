@@ -323,6 +323,25 @@ Test-Assert -Name '多列不报错' -Actual $extraOk -Expected 'ok'
 # 空表不校验（走各统计函数自己的判空）。
 Test-Assert -Name '空行对象不校验' -Actual (Test-CsvColumns -Path 'x.csv' -Required @('a') -FirstRow $null) -Expected ''
 
+# 防回归：Import-JiumiExport 的 schema 路径必须真实命中文件。
+# 写错过层级时（raw/ 前缀丢掉）Test-Path 永远 False，校验静默全跳过——比没有校验更危险。
+# 用 tamper 过表头的临时拷贝验证：缺列必须在导入处炸出来。
+$tamperDir = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-tamper-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tamperDir -Force | Out-Null
+Copy-Item -Recurse $sample (Join-Path $tamperDir 'pkg')
+$callsCsv = Join-Path $tamperDir 'pkg\raw\calls.csv'
+(Get-Content -LiteralPath $callsCsv -Raw) -replace 'interface', 'interface_x' | Set-Content -LiteralPath $callsCsv -Encoding UTF8 -NoNewline
+$tamperMsg = ''
+try { Import-JiumiExport -Path (Join-Path $tamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperMsg = "$($_.Exception.Message)" }
+Test-Assert -Name '篡改 calls 表头在导入处被拦' -Actual ($tamperMsg -like '*raw/calls.csv 缺少列 interface*') -Expected $true
+# sessions.csv 与 raw/ 同级，也要被同一条路径覆盖（../sessions.csv 写法会指向父目录，永远查无此文件）。
+$sessCsv = Join-Path $tamperDir 'pkg\sessions.csv'
+(Get-Content -LiteralPath $sessCsv -Raw) -replace 'covered_minutes', 'covered_minutes_x' | Set-Content -LiteralPath $sessCsv -Encoding UTF8 -NoNewline
+$tamperSessMsg = ''
+try { Import-JiumiExport -Path (Join-Path $tamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperSessMsg = "$($_.Exception.Message)" }
+Test-Assert -Name '篡改 sessions 表头在导入处被拦' -Actual ($tamperSessMsg -like '*sessions.csv 缺少列 covered_minutes*') -Expected $true
+Remove-Item -LiteralPath $tamperDir -Recurse -Force -ErrorAction SilentlyContinue
+
 Write-Host ''
 Write-Host '── 14. AppOps 文本解析 ───────────────────'
 . (Join-Path (Join-Path $root 'lib') 'device.ps1')
