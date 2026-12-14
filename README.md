@@ -77,12 +77,12 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 
 ## 分析输出长什么样
 
-`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层，带 `proxied=1` 的代理标签）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、网络连接（按字节：上行/下行/后台上行/socket）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、监测启停（`raw/monitor_events.csv`）、重点关注接口、已知行为特征。三个开关会改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度、`-RateBasis covered` 用监测覆盖分钟当频率分母、`-Advise` 追加「可动作性」：只覆盖 `categories.psd1` 的 `KnownPollers`，没写 `Action` 的会标「暂无已验证的动作」，不推断未知进程。「已知行为特征」与「可动作性」都按包名基名做**全量**合计（`com.tencent.mm:push` 归到 `com.tencent.mm`），不受 `-TopN` 影响。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度与 `sessions.csv` 的监测覆盖分钟数。
+`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层，带 `proxied=1` 的代理标签）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、网络连接（按字节：上行/下行/后台上行/socket）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、监测启停（`raw/monitor_events.csv`，中断原因只列次数最多的前 5 个）、重点关注接口、已知行为特征。三个开关会改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度、`-RateBasis covered` 用监测覆盖分钟当频率分母、`-Advise` 追加「可动作性」：只覆盖 `categories.psd1` 的 `KnownPollers`，没写 `Action` 的会标「暂无已验证的动作」，不推断未知进程。「已知行为特征」与「可动作性」都按包名基名做**全量**合计（`com.tencent.mm:push` 归到 `com.tencent.mm`），不受 `-TopN` 影响。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度与 `sessions.csv` 的监测覆盖分钟数。
 
 两条判读规矩写在报告里，也写在 [方法论](docs/方法论.md)：
 
 - **被拒 ≠ 没发生**：`result=3` 是"反复尝试但被挡住"，算开销、不算泄露。
-- **成对 ≠ 两份**：同一方法下两组记录的时间戳有 90% 以上重合（以小集合为分母，且至少 20 行），判为同一事件的重复记账，整改收益只有一份。阈值用 `Invoke-Analyze.ps1 -PairMinRatio` / `-PairMinRows` 调，报告脚注会把当前阈值写出来。
+- **成对 ≠ 两份**：同一方法下两组记录的时间戳有 90% 以上重合（以小集合为分母，且至少 20 行），判为同一事件的重复记账，整改收益只有一份。阈值用 `Invoke-Analyze.ps1 -PairMinRatio` / `-PairMinRows` 调，成对小节出现时脚注会把当前阈值写出来。
 
 ## 一个已跑通的案例
 
