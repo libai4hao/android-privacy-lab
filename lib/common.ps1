@@ -579,12 +579,14 @@ function Format-Rate {
 
 function Format-Bytes {
     <# 字节数 → 人能读的 B / KB / MB / GB（1 KB = 1024 B，和 adb/netstat 的口径一致）。
+       档位切换按舍入后的值算（1MB 档从 1023.5 KB 起），避免 1048575 B 显示成 1,024.0 KB；
+       MB→GB 不做同样的提前切换：1,024.00 MB 和 1.00 GB 是同一个数，后者反而看不出大小变化。
        负数不该出现（字节数无负值），出现时按 B 原样吐出来，别让 -512 被错当成 512。 #>
     param($Value)
     $v = [double]$Value
     if ($v -lt 0) { return ('{0:N0} B' -f $v) }
     if ($v -ge 1GB) { return ('{0:N2} GB' -f ($v / 1GB)) }
-    if ($v -ge 1MB -or $v -ge 1KB * 1023.5) { return ('{0:N2} MB' -f ($v / 1MB)) }
+    if ($v -ge 1KB * 1023.5) { return ('{0:N2} MB' -f ($v / 1MB)) }
     if ($v -ge 1KB) { return ('{0:N1} KB' -f ($v / 1KB)) }
     return ('{0:N0} B' -f $v)
 }
