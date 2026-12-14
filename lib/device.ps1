@@ -1,0 +1,229 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    设备侧体检：停用状态、进程存活、待机分组、Doze 白名单、AppOps、相关系统开关。
+.DESCRIPTION
+    只读为主。写操作（停用/改分组）不在这里做，避免脚本被误用成"一键改机"。
+    设计依据见 docs/ColorOS-权限边界.md：ColorOS 上很多写入会被静默拒绝，所以"设置成功"必须回读确认。
+#>
+
+Set-StrictMode -Version 2.0
+
+$script:BucketNames = @{
+    5  = '豁免 EXEMPTED'
+    10 = '活跃 ACTIVE'
+    20 = '常用 WORKING_SET'
+    30 = '频繁 FREQUENT'
+    40 = '稀少 RARE'
+    45 = '受限 RESTRICTED'
+    50 = '从不 NEVER'
+}
+
+function Get-PackageState {
+    <# 读 dumpsys package，取 User 0 的 enabled / stopped。enabled=0 默认,1 启用,2 禁用,3 用户停用,4 用户启用。 #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Package,
+        [Parameter(Mandatory = $true)][string]$AdbPath,
+        [Parameter(Mandatory = $true)][string]$Serial
+    )
+
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "dumpsys package $Package")
+    $userLine = $lines | Where-Object { $_ -match 'User 0:.*enabled=' } | Select-Object -First 1
+    if (-not $userLine) {
+        return [pscustomobject]@{ Package = $Package; Installed = $false; EnabledCode = $null; Enabled = '未安装或查询失败'; Stopped = $null }
+    }
+    $code = $null
+    if ($userLine -match 'enabled=(\d+)') { $code = [int]$Matches[1] }
+    $stopped = $null
+    if ($userLine -match 'stopped=(\w+)') { $stopped = $Matches[1] -eq 'true' }
+
+    $enabledText = switch ($code) {
+        0 { '默认（启用）' }
+        1 { '已启用' }
+        2 { '已禁用' }
+        3 { '用户停用' }
+        4 { '用户启用' }
+        default { "未知($code)" }
+    }
+    return [pscustomobject]@{ Package = $Package; Installed = $true; EnabledCode = $code; Enabled = $enabledText; Stopped = $stopped }
+}
+
+function Get-DisabledPackages {
+    <# pm list packages -d，返回被停用的包名数组。 #>
+    param(
+        [Parameter(Mandatory = $true)][string]$AdbPath,
+        [Parameter(Mandatory = $true)][string]$Serial
+    )
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'pm list packages -d')
+    return @($lines | Where-Object { $_ -match '^package:' } | ForEach-Object { $_.Substring(8).Trim() })
+}
+
+function Test-ProcessAlive {
+    <# 进程名片段匹配；返回匹配到的进程名与 pid。ps -A -o PID,NAME 在 Android 8+ 可用。 #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Pattern,
+        [Parameter(Mandatory = $true)][string]$AdbPath,
+        [Parameter(Mandatory = $true)][string]$Serial
+    )
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'ps -A -o PID,NAME')
+    $hits = @($lines | Where-Object { $_ -match [regex]::Escape($Pattern) })
+    return @($hits | ForEach-Object {
+        $parts = $_ -split '\s+', 2
+        [pscustomobject]@{ Pid = $parts[0]; Name = $parts[1] }
+    })
+}
+
+function Get-StandbyBucket {
+    <# am get-standby-bucket → 编号与中文名。 #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Package,
+        [Parameter(Mandatory = $true)][string]$AdbPath,
+        [Parameter(Mandatory = $true)][string]$Serial
+    )
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "am get-standby-bucket $Package")
+    $value = $null
+    foreach ($line in $lines) {
+        $trim = "$line".Trim()
+        if ($trim -match '^\d+$') { $value = [int]$trim; break }
+    }
+    if ($null -eq $value) { return [pscustomobject]@{ Package = $Package; Bucket = $null; Name = '读取失败' } }
+    $name = if ($script:BucketNames.ContainsKey($value)) { $script:BucketNames[$value] } else { "未知($value)" }
+    return [pscustomobject]@{ Package = $Package; Bucket = $value; Name = $name }
+}
+
+function Test-DozeWhitelisted {
+    <# 是否在 Doze（电池优化）白名单里。在白名单 = 系统不给它休眠限制。 #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Package,
+        [Parameter(Mandatory = $true)][string]$AdbPath,
+        [Parameter(Mandatory = $true)][string]$Serial
+    )
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'cmd deviceidle whitelist')
+    $hit = @($lines | Where-Object { $_ -match [regex]::Escape($Package) })
+    return ($hit.Count -gt 0)
+}
+
+function Get-AppOpsSnapshot {
+    <# 解析 appops get <pkg>，返回 op → 模式/最近时间 的字典。 #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Package,
+        [Parameter(Mandatory = $true)][string]$AdbPath,
+        [Parameter(Mandatory = $true)][string]$Serial
+    )
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "appops get $Package")
+    $table = [ordered]@{}
+    foreach ($line in $lines) {
+        $trim = "$line".Trim()
+        if ($trim -match '^([A-Z_]+):\s*(.+)$') {
+            $op = $Matches[1]
+            $value = $Matches[2]
+            $mode = ($value -split ';')[0].Trim()
+            $table[$op] = $mode
+        }
+    }
+    return $table
+}
+
+function Get-SettingValue {
+    <# 读取系统设置项（settings get <namespace> <key>）。 #>
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('system', 'secure', 'global')][string]$Namespace,
+        [Parameter(Mandatory = $true)][string]$Key,
+        [Parameter(Mandatory = $true)][string]$AdbPath,
+        [Parameter(Mandatory = $true)][string]$Serial
+    )
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "settings get $Namespace $Key")
+    $value = ($lines | Select-Object -First 1)
+    if ("$value".Trim() -eq 'null' -or [string]::IsNullOrWhiteSpace("$value")) { return $null }
+    return "$value".Trim()
+}
+
+function New-DeviceReport {
+    <#
+        生成设备体检 Markdown。
+        -Packages：要逐个查停用状态/待机分组/白名单的包名。
+        -ProcessPatterns：要确认是否还活着的进程名片段。
+        -SettingKeys：形如 'system:show_network_speed' 的设置项。
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$AdbPath,
+        [Parameter(Mandatory = $true)][string]$Serial,
+        [string[]]$Packages = @(),
+        [string[]]$ProcessPatterns = @(),
+        [string[]]$SettingKeys = @('system:show_network_speed', 'global:wifi_scan_always_enabled'),
+        [string]$OutFile
+    )
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine('# 设备体检')
+    [void]$sb.AppendLine('')
+    [void]$sb.AppendLine('- 设备：`' + $Serial + '`')
+    [void]$sb.AppendLine('- 时间：' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
+    [void]$sb.AppendLine('')
+
+    $disabled = @(Get-DisabledPackages -AdbPath $AdbPath -Serial $Serial)
+    [void]$sb.AppendLine('## 已停用包（pm list packages -d）')
+    [void]$sb.AppendLine('')
+    if ($disabled.Count -eq 0) {
+        [void]$sb.AppendLine('_没有停用的包。_')
+    } else {
+        foreach ($pkg in $disabled) { [void]$sb.AppendLine('- `' + $pkg + '`') }
+    }
+    [void]$sb.AppendLine('')
+
+    if ($Packages.Count -gt 0) {
+        [void]$sb.AppendLine('## 逐包状态')
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('| 包名 | 安装 | 启用状态 | stopped | 待机分组 | Doze 白名单 |')
+        [void]$sb.AppendLine('| --- | --- | --- | --- | --- | --- |')
+        foreach ($pkg in $Packages) {
+            $state = Get-PackageState -Package $pkg -AdbPath $AdbPath -Serial $Serial
+            $bucket = Get-StandbyBucket -Package $pkg -AdbPath $AdbPath -Serial $Serial
+            $white = Test-DozeWhitelisted -Package $pkg -AdbPath $AdbPath -Serial $Serial
+            [void]$sb.AppendLine('| `' + $pkg + '` | ' + $(if ($state.Installed) { '是' } else { '否' }) + ' | ' + $state.Enabled + ' | ' + $state.Stopped + ' | ' + $bucket.Name + ' | ' + $(if ($white) { '在白名单' } else { '否' }) + ' |')
+        }
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('> 关键提醒：`enabled=3`（用户停用）只阻止**新的启动**，不会杀掉已经在跑的进程。停用后必须再查一次进程是否真的退出。')
+        [void]$sb.AppendLine('')
+    }
+
+    if ($ProcessPatterns.Count -gt 0) {
+        [void]$sb.AppendLine('## 进程存活')
+        [void]$sb.AppendLine('')
+        foreach ($pattern in $ProcessPatterns) {
+            $alive = @(Test-ProcessAlive -Pattern $pattern -AdbPath $AdbPath -Serial $Serial)
+            if ($alive.Count -eq 0) {
+                [void]$sb.AppendLine('- `' + $pattern + '`：无进程')
+            } else {
+                $desc = ($alive | ForEach-Object { $_.Name + ' (pid ' + $_.Pid + ')' }) -join '、'
+                [void]$sb.AppendLine('- `' + $pattern + '`：**存活** —— ' + $desc)
+            }
+        }
+        [void]$sb.AppendLine('')
+    }
+
+    if ($SettingKeys.Count -gt 0) {
+        [void]$sb.AppendLine('## 相关系统开关')
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('| 设置项 | 当前值 |')
+        [void]$sb.AppendLine('| --- | --- |')
+        foreach ($item in $SettingKeys) {
+            $parts = $item -split ':', 2
+            if ($parts.Count -ne 2) { continue }
+            $value = Get-SettingValue -Namespace $parts[0] -Key $parts[1] -AdbPath $AdbPath -Serial $Serial
+            if ($null -eq $value) { $value = '(未设置)' }
+            [void]$sb.AppendLine('| `' + $parts[0] + ':' + $parts[1] + '` | ' + $value + ' |')
+        }
+        [void]$sb.AppendLine('')
+    }
+
+    $text = $sb.ToString()
+    if ($OutFile) {
+        $dir = Split-Path -Parent $OutFile
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $utf8 = New-Object System.Text.UTF8Encoding($true)
+        [System.IO.File]::WriteAllText($OutFile, $text, $utf8)
+        Write-LabNote ("体检报告已写入 " + $OutFile)
+    }
+    return $text
+}

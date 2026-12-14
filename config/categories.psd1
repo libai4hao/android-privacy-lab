@@ -1,0 +1,72 @@
+﻿@{
+    # ── 家族归属 ─────────────────────────────────────────────────
+    # 按顺序匹配，命中第一条即为该家族；Match 为通配符片段，与包名前缀 / 进程名比对。
+    Families = @(
+        @{ Name = 'OPPO/ColorOS'; Match = @('com.heytap*', 'com.oplus*', 'com.coloros*', 'com.oppo*', 'com.nearme*', 'com.android.systemui', 'com.android.launcher*') }
+        @{ Name = '腾讯';         Match = @('com.tencent*', 'com.tencent.mm*') }
+        @{ Name = '字节';         Match = @('com.ss.*', 'com.bytedance*', 'com.larus*', 'com.volcengine*', 'com.iflytek*') }
+        @{ Name = 'Google';       Match = @('com.google*', 'com.android.vending') }
+        @{ Name = 'AOSP/系统';    Match = @('com.android*', 'android', 'com.qualcomm*', 'com.mediatek*', 'com.sec*', 'system_server', 'surfaceflinger', 'zygote*', '/vendor/bin/*', '/system/bin/*', '<pre-initialized>') }
+        @{ Name = '阿里';         Match = @('com.taobao*', 'com.alibaba*', 'com.aliyun*', 'com.eg.android*', 'com.jingdong*') }
+        @{ Name = '美团';         Match = @('com.sankuai*', 'com.meituan*', 'com.dianping*') }
+        @{ Name = '百度';         Match = @('com.baidu*') }
+    )
+
+    # ── op 分类 ─────────────────────────────────────────────────
+    # accesses.csv 的 op 形如 android:fine_location。Match 为子串（不区分大小写）。
+    # Sensitive=$true 的类别进入「敏感访问」口径。
+    OpCategories = @(
+        @{ Name = '位置';        Match = @('fine_location', 'coarse_location', 'monitor_location', 'monitor_high_power_location', 'gps', 'location'); Sensitive = $true }
+        @{ Name = '相机';        Match = @('camera');                                                     Sensitive = $true }
+        @{ Name = '麦克风';      Match = @('record_audio', 'audio_record', 'take_audio_focus');           Sensitive = $true }
+        @{ Name = '应用列表';    Match = @('get_installed_apps', 'get_installed_packages');               Sensitive = $true }
+        @{ Name = '使用记录';    Match = @('get_usage_stats', 'usage_stats');                             Sensitive = $true }
+        @{ Name = '剪贴板';      Match = @('clipboard');                                                  Sensitive = $true }
+        @{ Name = '通讯录/日历/短信'; Match = @('read_contacts', 'write_contacts', 'read_calendar', 'read_call_log', 'read_sms', 'write_sms'); Sensitive = $true }
+        @{ Name = '健康与运动';  Match = @('activity_recognition', 'body_sensors', 'read_health');        Sensitive = $true }
+        @{ Name = '生物识别';    Match = @('use_biometric');                                              Sensitive = $true }
+        @{ Name = '通知';        Match = @('post_notification', 'toast_window');                          Sensitive = $false }
+        @{ Name = '悬浮窗/锁屏'; Match = @('system_alert_window', 'show_when_locked');                    Sensitive = $true }
+        @{ Name = '网络与连接';  Match = @('wifi', 'bluetooth', 'change_network', 'nearby', 'accept_handover'); Sensitive = $false }
+        @{ Name = '后台与唤醒';  Match = @('wake_lock', 'run_any_in_background', 'start_foreground', 'alarm', 'job', 'boot_completed', 'schedule_exact_alarm'); Sensitive = $false }
+        @{ Name = '存储与文件';  Match = @('read_storage', 'write_storage', 'manage_external_storage', 'read_media', 'write_media'); Sensitive = $false }
+    )
+
+    # accesses.csv 的 result 取值（AOSP AppOpsManager 常量）。
+    ResultNames = @{
+        '0' = '允许'
+        '1' = '忽略'
+        '2' = '出错'
+        '3' = '按权限处理'
+        '4' = '仅前台允许'
+    }
+
+    # 进程状态口径（揪咪日志的 state 字段）。
+    StateNames = @{
+        'top'    = '前台'
+        'fgsvc'  = '前台服务'
+        'fg'     = '可见'
+        'bg'     = '后台'
+        'cch'    = '已缓存'
+        'gone'   = '未运行'
+        'pers'   = '常驻系统进程'
+    }
+
+    # 值得单独盯的接口方法（calls.csv 的 interface.method），用于「重点关注」小节。
+    WatchMethods = @(
+        @{ Name = 'Wi-Fi 状态查询';   Key = 'IWifiManager.getConnectionInfo' }
+        @{ Name = '运行中进程枚举';   Key = 'IActivityManager.getRunningAppProcesses' }
+        @{ Name = '已装应用枚举';     Key = '' }
+        @{ Name = '剪贴板读取';       Key = 'IClipboard' }
+        @{ Name = '传感器批量读取';   Key = 'ISensorManager' }
+    )
+
+    # 明确已知的「行为特征」，用于在报告里直接给出判断而不是让读者自己猜。
+    KnownPollers = @(
+        @{ Process = 'com.heytap.accessory'; Note = '设备快连：前台服务双线程按秒级频率查 Wi-Fi 状态，停用后需确认进程真的退出（停用只挡新启动）' }
+        @{ Process = 'com.oplus.dmp';        Note = '融合搜索服务：按分钟级读媒体库与运行中进程' }
+        @{ Process = 'com.android.systemui';  Note = 'SystemUI：状态栏网络图标与「显示实时网速」驱动，关掉实时网速可减半' }
+        @{ Process = 'com.google.android.gms.persistent'; Note = 'Play 服务：与 SystemUI 成对取样（时间戳完全同步），不是独立轮询' }
+        @{ Process = 'com.tencent.mm';       Note = '微信：后台大量调用 getRunningAppProcesses，该接口拿不到他人应用列表，属空转' }
+    )
+}

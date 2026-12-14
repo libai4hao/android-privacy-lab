@@ -1,0 +1,14 @@
+# 本机覆盖配置示例：复制为 local.psd1 后按需修改（local.psd1 不入库）
+@{
+    # platform-tools 的 adb 路径。留空则按 PATH → ANDROID_HOME → 常见 SDK 位置查找。
+    AdbPath      = 'C:\path\to\platform-tools\adb.exe'
+
+    # 多台设备同时在线时必须指定，否则脚本会报错而不是猜。
+    DeviceSerial = ''
+
+    # 导出解压目录，留空用 %TEMP%\privacy-lab。
+    WorkDir      = ''
+
+    # 分析完是否保留解压目录。
+    KeepWorkDir  = $false
+}

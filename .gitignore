@@ -1,0 +1,19 @@
+# 报告与临时产物
+out/
+*.log
+*.tmp
+
+# 本机覆盖配置（含 adb 路径、设备序列号）
+config/local.psd1
+
+# 导出数据：体积大、含个人使用痕迹，一律不入库
+tmp/
+export-*/
+jiumi-*.zip
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

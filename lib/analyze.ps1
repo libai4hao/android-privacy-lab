@@ -1,0 +1,419 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    归属分析：把一份揪咪导出拆成「调用 / 访问 / 连接」三口径，并归到进程、家族、op 类别上。
+.NOTES
+    只做统计与呈现，不下隐私结论；结论写在报告末尾的「判读提示」里，且只给有数据支撑的。
+#>
+
+Set-StrictMode -Version 2.0
+
+function Get-ObservationRange {
+    <# 时间窗与实际监测时长（用 monitor_events.csv 校正，缺文件时退回记录首尾）。 #>
+    param([Parameter(Mandatory = $true)]$Export)
+
+    $first = $Export.FirstTime
+    $last = $Export.LastTime
+    $minutes = 0
+    if ($first -and $last) {
+        $minutes = ([datetime]::Parse($last) - [datetime]::Parse($first)).TotalMinutes
+    }
+    return [pscustomobject]@{
+        FirstTime = $first
+        LastTime  = $last
+        Minutes   = [double]$minutes
+    }
+}
+
+function Get-CallBreakdown {
+    <# calls.csv 按指定键聚合：调用次数（count 求和）、行数、占比。 #>
+    param(
+        [Parameter(Mandatory = $true)]$Export,
+        [Parameter(Mandatory = $true)][ValidateSet('process', 'method', 'interface', 'thread', 'state')][string]$By,
+        [Parameter(Mandatory = $true)]$Config,
+        [int]$Top = 15
+    )
+
+    $rows = $Export.Calls
+    if ($rows.Count -eq 0) { return @() }
+
+    $total = 0
+    foreach ($row in $rows) { $total += [int]$row.count }
+    if ($total -eq 0) { return @() }
+
+    $groups = $rows | Group-Object -Property $By
+    $result = @()
+    foreach ($group in $groups) {
+        $sum = 0
+        foreach ($row in $group.Group) { $sum += [int]$row.count }
+        $key = "$($group.Name)"
+        $result += [pscustomobject]@{
+            Key      = $key
+            Label    = $key
+            Family   = if ($By -eq 'process') { ConvertTo-Family -Name $key -Config $Config } else { '' }
+            Calls    = $sum
+            Rows     = $group.Count
+            Share    = [Math]::Round(100.0 * $sum / $total, 1)
+        }
+    }
+    return @($result | Sort-Object -Property Calls -Descending | Select-Object -First $Top)
+}
+
+function Get-AccessBreakdown {
+    <# accesses.csv 按 op 类别聚合，并给出允许/被拒的拆分。 #>
+    param(
+        [Parameter(Mandatory = $true)]$Export,
+        [Parameter(Mandatory = $true)]$Config,
+        [int]$Top = 15
+    )
+
+    $rows = $Export.Accesses
+    if ($rows.Count -eq 0) { return @() }
+
+    $buckets = @{}
+    foreach ($row in $rows) {
+        $cat = Resolve-OpCategory -Op $row.op -Config $Config
+        $name = $cat.Name
+        if (-not $buckets.ContainsKey($name)) {
+            $buckets[$name] = [pscustomobject]@{
+                Category  = $name
+                Sensitive = $cat.Sensitive
+                Rows      = 0
+                Calls     = 0
+                Allowed   = 0
+                Refused   = 0
+            }
+        }
+        $b = $buckets[$name]
+        $b.Rows += 1
+        $b.Calls += [int]$row.count
+        if ("$($row.result)" -eq '0' -or "$($row.result)" -eq '4') { $b.Allowed += [int]$row.count } else { $b.Refused += [int]$row.count }
+    }
+
+    return @($buckets.Values | Sort-Object -Property Calls -Descending | Select-Object -First $Top)
+}
+
+function Get-FamilyBreakdown {
+    <# 把调用与访问都归到家族，给出家族维度的对照表。 #>
+    param(
+        [Parameter(Mandatory = $true)]$Export,
+        [Parameter(Mandatory = $true)]$Config
+    )
+
+    $table = @{}
+    foreach ($row in $Export.Calls) {
+        $family = ConvertTo-Family -Name "$($row.process)" -Config $Config
+        if (-not $table.ContainsKey($family)) { $table[$family] = [pscustomobject]@{ Family = $family; Calls = 0; Accesses = 0 } }
+        $table[$family].Calls += [int]$row.count
+    }
+    foreach ($row in $Export.Accesses) {
+        $family = ConvertTo-Family -Name "$($row.package)" -Config $Config
+        if (-not $table.ContainsKey($family)) { $table[$family] = [pscustomobject]@{ Family = $family; Calls = 0; Accesses = 0 } }
+        $table[$family].Accesses += [int]$row.count
+    }
+    return @($table.Values | Sort-Object -Property Calls -Descending)
+}
+
+function Get-PollingCandidates {
+    <# 识别「稳态轮询」：同一进程 + 同一接口方法，频率达到阈值即入榜，并给出间隔中位数与前后台分布。 #>
+    param(
+        [Parameter(Mandatory = $true)]$Export,
+        [Parameter(Mandatory = $true)]$Config,
+        [string]$Start,
+        [string]$End
+    )
+
+    $rows = $Export.Calls
+    if ($Start -or $End) { $rows = Select-TimeWindow -Rows $rows -Start $Start -End $End }
+    if ($rows.Count -eq 0) { return @() }
+
+    $window = Get-ObservationRange -Export $Export
+    $minutes = $window.Minutes
+    if ($Start -and $End) {
+        $minutes = ([datetime]::Parse((Normalize-TimeKey -Value $End)) - [datetime]::Parse((Normalize-TimeKey -Value $Start))).TotalMinutes
+    }
+    if ($minutes -le 0) { return @() }
+
+    $groups = $rows | Group-Object -Property { "$($_.process)|$($_.interface)|$($_.method)" }
+    $result = @()
+    foreach ($group in $groups) {
+        $sum = 0
+        $times = New-Object System.Collections.ArrayList
+        $states = @{}
+        foreach ($row in $group.Group) {
+            $sum += [int]$row.count
+            [void]$times.Add([datetime]::Parse($row.time))
+            $s = "$($row.state)"
+            if (-not $states.ContainsKey($s)) { $states[$s] = 0 }
+            $states[$s] = $states[$s] + [int]$row.count
+        }
+        $rate = $sum / $minutes
+        if ($rate -lt [double]$Config.Settings.PollingMinRatePerMin) { continue }
+
+        $sorted = $times | Sort-Object
+        $diffs = @()
+        for ($i = 1; $i -lt $sorted.Count; $i++) { $diffs += ($sorted[$i] - $sorted[$i - 1]).TotalSeconds }
+
+        $first = $group.Group[0]
+        $bgSum = 0
+        foreach ($key in $states.Keys) {
+            if ($key -eq 'bg' -or $key -eq 'cch' -or $key -eq 'gone') { $bgSum += $states[$key] }
+        }
+
+        $result += [pscustomobject]@{
+            Process       = "$($first.process)"
+            Family        = ConvertTo-Family -Name "$($first.process)" -Config $Config
+            Interface     = "$($first.interface)"
+            Method        = "$($first.method)"
+            Calls         = $sum
+            Rows          = $group.Count
+            PerMinute     = [Math]::Round($rate, 2)
+            MedianGapSec  = if ($diffs.Count -gt 0) { [Math]::Round((Get-Median -Values $diffs), 1) } else { 0 }
+            BackgroundPct = if ($sum -gt 0) { [Math]::Round(100.0 * $bgSum / $sum, 1) } else { 0 }
+        }
+    }
+    return @($result | Sort-Object -Property Calls -Descending)
+}
+
+function Get-PairedSources {
+    <#
+        找出「同一方法、时间戳高度重合」的成对来源——它们通常是同一事件的双份取样，不是两个独立轮询。
+        判定用较小的那个集合做分母：小集合里的时间戳有 90% 以上也出现在大集合里，就算成对。
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Export,
+        [Parameter(Mandatory = $true)]$Config,
+        [int]$MaxMethods = 8,
+        [int]$MaxProcessesPerMethod = 5,
+        [int]$MinRows = 20
+    )
+
+    $rows = $Export.Calls
+    if ($rows.Count -eq 0) { return @() }
+
+    $byMethod = $rows | Group-Object -Property { "$($_.interface)|$($_.method)" } | Sort-Object -Property Count -Descending
+    $output = @()
+    $checked = 0
+    foreach ($methodGroup in $byMethod) {
+        if ($checked -ge $MaxMethods) { break }
+        $checked++
+        $byProcess = @($methodGroup.Group | Group-Object -Property process | Sort-Object -Property Count -Descending | Select-Object -First $MaxProcessesPerMethod)
+        if ($byProcess.Count -lt 2) { continue }
+
+        $sets = @{}
+        foreach ($proc in $byProcess) {
+            $set = @{}
+            foreach ($row in $proc.Group) { $set["$($row.time)"] = $true }
+            $sets["$($proc.Name)"] = $set
+        }
+
+        $names = @($sets.Keys)
+        for ($i = 0; $i -lt $names.Count - 1; $i++) {
+            for ($j = $i + 1; $j -lt $names.Count; $j++) {
+                $aName = $names[$i]
+                $bName = $names[$j]
+                $aSet = $sets[$aName]
+                $bSet = $sets[$bName]
+                $denom = [Math]::Min($aSet.Count, $bSet.Count)
+                if ($denom -lt $MinRows) { continue }
+                $same = 0
+                foreach ($t in $aSet.Keys) { if ($bSet.ContainsKey($t)) { $same++ } }
+                $ratio = $same / $denom
+                if ($ratio -lt 0.9) { continue }
+                $output += [pscustomobject]@{
+                    Method   = $methodGroup.Name
+                    ProcessA = $aName
+                    ProcessB = $bName
+                    Rows     = $denom
+                    MatchPct = [Math]::Round(100.0 * $ratio, 1)
+                }
+            }
+        }
+    }
+    return @($output | Sort-Object -Property Rows -Descending)
+}
+
+function New-AnalysisReport {
+    <# 生成 Markdown 分析报告。 #>
+    param(
+        [Parameter(Mandatory = $true)]$Export,
+        [Parameter(Mandatory = $true)]$Config,
+        [string]$OutFile,
+        [int]$TopN = 15
+    )
+
+    $range = Get-ObservationRange -Export $Export
+    $totalCalls = 0
+    foreach ($row in $Export.Calls) { $totalCalls += [int]$row.count }
+    $totalAccess = 0
+    foreach ($row in $Export.Accesses) { $totalAccess += [int]$row.count }
+    $totalConn = 0
+    foreach ($row in $Export.Connections) {
+        # connections.csv 没有 count 字段，连接数是 sockets；兼容两种写法。
+        if ($row.PSObject.Properties.Name -contains 'sockets') { $totalConn += [int]$row.sockets }
+        elseif ($row.PSObject.Properties.Name -contains 'count') { $totalConn += [int]$row.count }
+    }
+
+    $sb = New-Object System.Text.StringBuilder
+    $sec = 0
+    [void]$sb.AppendLine('# 隐私开销与来源分析')
+    [void]$sb.AppendLine('')
+    [void]$sb.AppendLine('数据来源：揪咪（Jiumi）导出包 `' + $Export.Directory + '`')
+    [void]$sb.AppendLine('')
+    [void]$sb.AppendLine('- 时间范围：`' + $range.FirstTime + '` → `' + $range.LastTime + '`（共 ' + ('{0:N1}' -f $range.Minutes) + ' 分钟）')
+    [void]$sb.AppendLine('- 记录规模：调用 ' + (Format-Number $totalCalls) + ' 次 / ' + (Format-Number $Export.Calls.Count) + ' 行；权限访问 ' + (Format-Number $totalAccess) + ' 次 / ' + (Format-Number $Export.Accesses.Count) + ' 行；网络连接 ' + (Format-Number $totalConn) + ' 条')
+    [void]$sb.AppendLine('')
+
+    # 1. 进程榜
+    $sec++
+    [void]$sb.AppendLine("## $sec. 调用量 Top 进程")
+    [void]$sb.AppendLine('')
+    $procRows = @()
+    foreach ($item in (Get-CallBreakdown -Export $Export -By process -Config $Config -Top $TopN)) {
+        $procRows += [pscustomobject]@{
+            进程   = $item.Label
+            家族   = $item.Family
+            调用   = (Format-Number $item.Calls)
+            占比   = "$($item.Share) %"
+            行数   = $item.Rows
+        }
+    }
+    $cols = [ordered]@{ '进程' = '进程'; '家族' = '家族'; '调用次数' = '调用'; '占比' = '占比'; '行数' = '行数' }
+    [void]$sb.AppendLine((New-MarkdownTable -Rows $procRows -Columns $cols))
+    [void]$sb.AppendLine('')
+
+    # 2. 敏感访问
+    $sec++
+    [void]$sb.AppendLine("## $sec. 权限访问（按 op 类别）")
+    [void]$sb.AppendLine('')
+    $accessRows = @()
+    foreach ($item in (Get-AccessBreakdown -Export $Export -Config $Config -Top $TopN)) {
+        $accessRows += [pscustomobject]@{
+            类别    = $item.Category
+            敏感    = if ($item.Sensitive) { '是' } else { '否' }
+            次数    = (Format-Number $item.Calls)
+            允许    = (Format-Number $item.Allowed)
+            被拒    = (Format-Number $item.Refused)
+            行数    = $item.Rows
+        }
+    }
+    $cols = [ordered]@{ '类别' = '类别'; '敏感' = '敏感'; '次数' = '次数'; '允许' = '允许'; '被拒/受限' = '被拒'; '行数' = '行数' }
+    [void]$sb.AppendLine((New-MarkdownTable -Rows $accessRows -Columns $cols))
+    [void]$sb.AppendLine('')
+    [void]$sb.AppendLine('> 「被拒/受限」包含 AppOps 返回 1（忽略）、3（按权限处理）、4（仅前台允许）。被拒计数说明应用在反复尝试，但没拿到数据。')
+    [void]$sb.AppendLine('')
+
+    # 3. 家族对照
+    $sec++
+    [void]$sb.AppendLine("## $sec. 家族维度")
+    [void]$sb.AppendLine('')
+    $familyRows = @()
+    foreach ($item in (Get-FamilyBreakdown -Export $Export -Config $Config)) {
+        $familyRows += [pscustomobject]@{
+            家族   = $item.Family
+            调用   = (Format-Number $item.Calls)
+            访问   = (Format-Number $item.Accesses)
+        }
+    }
+    $cols = [ordered]@{ '家族' = '家族'; '调用次数' = '调用'; '访问次数' = '访问' }
+    [void]$sb.AppendLine((New-MarkdownTable -Rows $familyRows -Columns $cols))
+    [void]$sb.AppendLine('')
+
+    # 4. 稳态轮询
+    $sec++
+    [void]$sb.AppendLine("## $sec. 稳态轮询榜")
+    [void]$sb.AppendLine('')
+    $polling = Get-PollingCandidates -Export $Export -Config $Config
+    $pollRows = @()
+    foreach ($item in ($polling | Select-Object -First $TopN)) {
+        $pollRows += [pscustomobject]@{
+            进程   = $item.Process
+            接口   = ($item.Interface + '.' + $item.Method)
+            频率   = "$(Format-Rate $item.PerMinute) 次/分"
+            间隔   = "$(Format-Rate $item.MedianGapSec) s"
+            后台占比 = "$($item.BackgroundPct) %"
+        }
+    }
+    if ($pollRows.Count -eq 0) {
+        [void]$sb.AppendLine('_没有来源达到轮询阈值（' + $Config.Settings.PollingMinRatePerMin + ' 次/分）。_')
+    } else {
+        $cols = [ordered]@{ '进程' = '进程'; '接口方法' = '接口'; '频率' = '频率'; '间隔中位数' = '间隔'; '后台占比' = '后台占比' }
+        [void]$sb.AppendLine((New-MarkdownTable -Rows $pollRows -Columns $cols))
+    }
+    [void]$sb.AppendLine('')
+    [void]$sb.AppendLine('> 频率 = 调用次数 ÷ 窗口分钟数；间隔中位数为相邻两行时间差的中位数。轮询榜只表示「有规律地重复」，不等于「有危害」。')
+    [void]$sb.AppendLine('')
+
+    # 5. 成对来源
+    $pairs = @(Get-PairedSources -Export $Export -Config $Config)
+    if ($pairs.Count -gt 0) {
+        $sec++
+        [void]$sb.AppendLine("## $sec. 成对取样（同一事件的重复记账）")
+        [void]$sb.AppendLine('')
+        $pairRows = @()
+        foreach ($item in $pairs) {
+            $pairRows += [pscustomobject]@{
+                方法   = $item.Method
+                进程A  = $item.ProcessA
+                进程B  = $item.ProcessB
+                一致率 = "$($item.MatchPct) %"
+                行数   = $item.Rows
+            }
+        }
+        $cols = [ordered]@{ '接口方法' = '方法'; '进程 A' = '进程A'; '进程 B' = '进程B'; '时间戳一致率' = '一致率'; '比对行数' = '行数' }
+        [void]$sb.AppendLine((New-MarkdownTable -Rows $pairRows -Columns $cols))
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('> 时间戳逐条相同时，这两个进程是在响应同一个事件。预算整改时把它们当一个来源算，不要重复计入。')
+        [void]$sb.AppendLine('')
+    }
+
+    # 6. 重点关注方法
+    $sec++
+    [void]$sb.AppendLine("## $sec. 重点关注接口")
+    [void]$sb.AppendLine('')
+    $methodRows = @()
+    $methodStats = Get-CallBreakdown -Export $Export -By method -Config $Config -Top 50
+    foreach ($watch in $Config.Categories.WatchMethods) {
+        if ([string]::IsNullOrWhiteSpace($watch.Key)) { continue }
+        $needle = $watch.Key.Split('.')[-1]
+        foreach ($stat in $methodStats) {
+            if ($stat.Key -eq $needle) {
+                $methodRows += [pscustomobject]@{
+                    关注点 = $watch.Name
+                    方法   = $stat.Key
+                    调用   = (Format-Number $stat.Calls)
+                    占比   = "$($stat.Share) %"
+                }
+            }
+        }
+    }
+    if ($methodRows.Count -gt 0) {
+        $cols = [ordered]@{ '关注点' = '关注点'; '方法' = '方法'; '调用次数' = '调用'; '占比' = '占比' }
+        [void]$sb.AppendLine((New-MarkdownTable -Rows $methodRows -Columns $cols))
+        [void]$sb.AppendLine('')
+    }
+
+    # 7. 已知特征
+    $hits = @()
+    foreach ($known in $Config.Categories.KnownPollers) {
+        $stat = $procRows | Where-Object { $_.进程 -eq $known.Process }
+        if ($stat) { $hits += [pscustomobject]@{ 进程 = $known.Process; 说明 = $known.Note } }
+    }
+    if ($hits.Count -gt 0) {
+        $sec++
+        [void]$sb.AppendLine("## $sec. 已知行为特征")
+        [void]$sb.AppendLine('')
+        foreach ($hit in $hits) { [void]$sb.AppendLine('- **' + $hit.进程 + '**：' + $hit.说明) }
+        [void]$sb.AppendLine('')
+    }
+
+    $text = $sb.ToString()
+    if ($OutFile) {
+        $dir = Split-Path -Parent $OutFile
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $utf8 = New-Object System.Text.UTF8Encoding($true)
+        [System.IO.File]::WriteAllText($OutFile, $text, $utf8)
+        Write-LabNote ("报告已写入 " + $OutFile)
+    }
+    return $text
+}

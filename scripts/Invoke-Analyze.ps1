@@ -1,0 +1,61 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    对一份揪咪导出做归属分析，输出 Markdown 报告。
+.DESCRIPTION
+    三口径（调用 / 权限访问 / 网络连接）+ 三归属（进程 / 家族 / op 类别），并额外给出
+    稳态轮询榜、成对取样识别、重点关注接口与已知行为特征。
+
+.PARAMETER Export
+    导出目录，或 jiumi-*.zip 包。
+
+.PARAMETER Out
+    报告输出路径。缺省为工作目录下的「分析报告-<时间>.md」。
+
+.PARAMETER TopN
+    各榜单条数，缺省读配置。
+
+.EXAMPLE
+    .\scripts\Invoke-Analyze.ps1 -Export "D:\tmp\export-20261214-2200" -Out .\out\report.md
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$Export,
+    [string]$Out,
+    [int]$TopN = 0,
+    [string]$Start,
+    [string]$End
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+. (Join-Path (Join-Path $root 'lib') 'common.ps1')
+. (Join-Path (Join-Path $root 'lib') 'analyze.ps1')
+
+$config = Get-LabConfig
+if ($TopN -le 0) { $TopN = [int]$config.Settings.TopN }
+
+$data = Import-JiumiExport -Path $Export -Config $config
+if ($Start -or $End) {
+    $data = Select-ExportWindow -Export $data -Start $Start -End $End
+    Write-LabNote ('已裁剪到窗口：' + $data.FirstTime + ' → ' + $data.LastTime)
+}
+
+if (-not $Out) {
+    $work = Get-WorkDirectory -Config $config
+    $Out = Join-Path $work ('分析报告-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.md')
+}
+
+$report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN
+Write-Host $report
+
+if (-not $config.Settings.KeepWorkDir) {
+    # 只清自己解出来的临时目录，不动用户指定的路径。
+    $work = Get-WorkDirectory -Config $config
+    if ($data.Directory.StartsWith($work, [System.StringComparison]::OrdinalIgnoreCase) -and $data.Directory -ne $work) {
+        Remove-Item -LiteralPath $data.Directory -Recurse -Force -ErrorAction SilentlyContinue
+        Write-LabNote ("已清理临时解压目录 " + $data.Directory)
+    }
+}

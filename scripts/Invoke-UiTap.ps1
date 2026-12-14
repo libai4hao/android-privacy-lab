@@ -1,0 +1,160 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    adb 驱动的 UI 小工具：dump 界面、按文字点击、清空输入框、输入 ASCII、发送按键。
+.DESCRIPTION
+    为什么不用截图 + 坐标硬编码：手机分辨率、字体缩放、语言一变坐标就废。
+    这里统一走 uiautomator dump 拿控件树，按文字定位再点它的几何中心。
+
+    踩过的坑（都写进代码里了）：
+      · input text 会吞掉点号：输入 "heytap.accessory" 得到 "heytapaccessory"。搜包名用一段关键字，或用 -Type 后回读校验。
+      · input text 不支持中文：中文关键字请用 -Text 直接点已有控件。
+      · adb shell 里没有 seq：批量按键要在 PowerShell 侧拼 "input keyevent 67; input keyevent 67; ..." 再一次性发过去。
+      · 清空输入框要先点回输入框拿焦点，否则退格会退到别处去。
+
+.PARAMETER List
+    只列出当前界面的文字与 bounds，不点击。
+
+.PARAMETER Text
+    精确匹配的控件文字，点它的中心。
+
+.PARAMETER Contains
+    包含匹配的控件文字（精确匹配失败时用）。
+
+.PARAMETER Index
+    匹配到多个时点第几个（从 0 开始）。
+
+.PARAMETER TapX / TapY
+    直接点绝对坐标（坐标已知时的快捷方式）。
+
+.PARAMETER Clear
+    先发 N 次退格。配合 -Text 先把焦点点进输入框再用。
+
+.PARAMETER Type
+    要输入的 ASCII 文本（含点号会被吞，记得回读确认）。
+
+.PARAMETER Key
+    keyevent 编号或名称，例如 4（返回）、67（退格）。
+
+.PARAMETER Swipe
+    up / down / left / right，在屏幕中部滑动一屏。
+
+.EXAMPLE
+    .\scripts\Invoke-UiTap.ps1 -List
+.EXAMPLE
+    .\scripts\Invoke-UiTap.ps1 -Text "后台限制"
+.EXAMPLE
+    .\scripts\Invoke-UiTap.ps1 -Text "搜索" -Clear 12 -Type "tencent"
+#>
+[CmdletBinding(DefaultParameterSetName = 'List')]
+param(
+    [Parameter(ParameterSetName = 'List')][switch]$List,
+    [Parameter(ParameterSetName = 'Text', Mandatory = $true)][string]$Text,
+    [Parameter(ParameterSetName = 'Text')][string]$Contains,
+    [Parameter(ParameterSetName = 'Text')][int]$Index = 0,
+    [Parameter(ParameterSetName = 'Text')][int]$Clear = 0,
+    [Parameter(ParameterSetName = 'Text')][string]$Type,
+    [Parameter(ParameterSetName = 'Tap')][int]$TapX,
+    [Parameter(ParameterSetName = 'Tap')][int]$TapY,
+    [Parameter(ParameterSetName = 'Key')][string]$Key,
+    [Parameter(ParameterSetName = 'Swipe')][ValidateSet('up', 'down', 'left', 'right')][string]$Swipe,
+    [int]$Wait = 2
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+. (Join-Path (Join-Path $root 'lib') 'common.ps1')
+
+$config = Get-LabConfig
+$adb = Resolve-AdbPath -Config $config
+$serial = Resolve-DeviceSerial -Config $config -AdbPath $adb
+
+function Get-UiSnapshot {
+    <# dump 到手机临时文件再拉回来；返回 [xml] 与节点数组。 #>
+    param([string]$AdbPath, [string]$Serial)
+
+    $remote = '/sdcard/lab-uitap.xml'
+    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "uiautomator dump $remote") | Out-Null
+    $local = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-uitap-' + [guid]::NewGuid().ToString('N') + '.xml')
+    & $AdbPath -s $Serial pull $remote $local | Out-Null
+    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "rm -f $remote") | Out-Null
+
+    if (-not (Test-Path -LiteralPath $local)) { throw 'uiautomator dump 失败（界面可能是纯 SurfaceView 或处于动画中）' }
+    $xml = [xml](Get-Content -LiteralPath $local -Raw -Encoding UTF8)
+    Remove-Item -LiteralPath $local -Force -ErrorAction SilentlyContinue
+    return $xml
+}
+
+function Get-NodeCenter {
+    <# bounds 形如 [156,412][942,556] → 中心点。 #>
+    param([string]$Bounds)
+    if ($Bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
+        $x1 = [int]$Matches[1]; $y1 = [int]$Matches[2]; $x2 = [int]$Matches[3]; $y2 = [int]$Matches[4]
+        return [pscustomobject]@{ X = [int](($x1 + $x2) / 2); Y = [int](($y1 + $y2) / 2) }
+    }
+    return $null
+}
+
+$xml = Get-UiSnapshot -AdbPath $adb -Serial $serial
+$nodes = @($xml.SelectNodes('//node[@text!=""]'))
+
+switch ($PSCmdlet.ParameterSetName) {
+    'List' {
+        foreach ($node in $nodes) {
+            Write-Host (('{0,-40} {1}') -f $node.text, $node.bounds)
+        }
+    }
+    'Text' {
+        $target = $null
+        $hits = @($nodes | Where-Object { $_.text -eq $Text })
+        if ($hits.Count -eq 0 -and $Contains) {
+            $hits = @($nodes | Where-Object { $_.text -like ("*" + $Contains + "*") })
+        }
+        if ($hits.Count -eq 0) { throw "界面上找不到文字：「$Text」（可先 -List 看有哪些）" }
+        if ($Index -ge $hits.Count) { throw "只匹配到 $($hits.Count) 个，取不到第 $Index 个" }
+        $target = $hits[$Index]
+
+        $center = Get-NodeCenter -Bounds $target.bounds
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "input tap $($center.X) $($center.Y)") | Out-Null
+        Start-Sleep -Seconds 1
+
+        if ($Clear -gt 0) {
+            $cmds = @()
+            for ($i = 0; $i -lt $Clear; $i++) { $cmds += 'input keyevent 67' }
+            Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ($cmds -join '; ')) | Out-Null
+            Start-Sleep -Milliseconds 500
+        }
+        if ($Type) {
+            if ($Type -match '[^\x20-\x7E]') { throw 'input text 只支持 ASCII，中文请改用 -Text 点已有控件' }
+            if ($Type -match '\.') { Write-Warning 'input text 会吞掉点号，输入后请用 -List 回读确认' }
+            Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "input text $Type") | Out-Null
+        }
+        Start-Sleep -Seconds $Wait
+    }
+    'Tap' {
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "input tap $TapX $TapY") | Out-Null
+        Start-Sleep -Seconds $Wait
+    }
+    'Key' {
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "input keyevent $Key") | Out-Null
+        Start-Sleep -Seconds $Wait
+    }
+    'Swipe' {
+        $size = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', 'wm size')
+        $w = 1080; $h = 2400
+        if ("$size" -match '(\d+)x(\d+)') { $w = [int]$Matches[1]; $h = [int]$Matches[2] }
+        $cx = [int]($w / 2); $cy = [int]($h / 2)
+        $dx = [int]($w * 0.35); $dy = [int]($h * 0.35)
+        switch ($Swipe) {
+            'up'    { $args2 = @($cx, ($cy + $dy), $cx, ($cy - $dy)) }
+            'down'  { $args2 = @($cx, ($cy - $dy), $cx, ($cy + $dy)) }
+            'left'  { $args2 = @(($cx + $dx), $cy, ($cx - $dx), $cy) }
+            'right' { $args2 = @(($cx - $dx), $cy, ($cx + $dx), $cy) }
+        }
+        $cmd = "input swipe $($args2[0]) $($args2[1]) $($args2[2]) $($args2[3]) 400"
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', $cmd) | Out-Null
+        Start-Sleep -Seconds $Wait
+    }
+}

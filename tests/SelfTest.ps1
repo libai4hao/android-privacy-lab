@@ -1,0 +1,113 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    离线自检：用 samples/mini-export 跑一遍完整分析链路，断言关键数字。
+.DESCRIPTION
+    不需要手机、不需要网络。改了解析逻辑之后先跑这个，再上真机。
+.EXAMPLE
+    .\tests\SelfTest.ps1
+#>
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+. (Join-Path (Join-Path $root 'lib') 'common.ps1')
+. (Join-Path (Join-Path $root 'lib') 'analyze.ps1')
+. (Join-Path (Join-Path $root 'lib') 'abtest.ps1')
+
+$script:Passed = 0
+$script:Failed = 0
+
+function Test-Assert {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)]$Actual,
+        [Parameter(Mandatory = $true)]$Expected
+    )
+    if ("$Actual" -eq "$Expected") {
+        $script:Passed++
+        Write-Host ('  PASS  ' + $Name + ' = ' + $Actual) -ForegroundColor Green
+    } else {
+        $script:Failed++
+        Write-Host ('  FAIL  ' + $Name + '：期望 ' + $Expected + '，实际 ' + $Actual) -ForegroundColor Red
+    }
+}
+
+Write-Host '── 1. 配置与归属 ─────────────────────────'
+$config = Get-LabConfig
+Test-Assert -Name '家族：SystemUI' -Actual (ConvertTo-Family -Name 'com.android.systemui' -Config $config) -Expected 'OPPO/ColorOS'
+Test-Assert -Name '家族：微信' -Actual (ConvertTo-Family -Name 'com.tencent.mm:push' -Config $config) -Expected '腾讯'
+Test-Assert -Name '家族：未知名' -Actual (ConvertTo-Family -Name 'com.example.app' -Config $config) -Expected '其他'
+Test-Assert -Name 'op 分类：fine_location' -Actual (Resolve-OpCategory -Op 'android:fine_location' -Config $config).Name -Expected '位置'
+Test-Assert -Name 'op 分类：get_usage_stats' -Actual (Resolve-OpCategory -Op 'android:get_usage_stats' -Config $config).Name -Expected '使用记录'
+Test-Assert -Name 'op 敏感性：camera' -Actual (Resolve-OpCategory -Op 'android:camera' -Config $config).Sensitive -Expected $true
+
+Write-Host ''
+Write-Host '── 2. 时间解析 ───────────────────────────'
+Test-Assert -Name 'ISO 带时区' -Actual (Normalize-TimeKey -Value '2026-12-14T21:45:12+08:00') -Expected '2026-12-14T21:45:12'
+Test-Assert -Name '日期+时分' -Actual (Normalize-TimeKey -Value '2026-12-14 21:45') -Expected '2026-12-14T21:45:00'
+Test-Assert -Name '只给时分' -Actual (Normalize-TimeKey -Value '21:45').Substring(11) -Expected '21:45:00'
+
+Write-Host ''
+Write-Host '── 3. 导出读取 ───────────────────────────'
+$sample = Join-Path (Join-Path $root 'samples') 'mini-export'
+$export = Import-JiumiExport -Path $sample -Config $config
+Test-Assert -Name 'calls 行数' -Actual $export.Calls.Count -Expected 20
+Test-Assert -Name 'accesses 行数' -Actual $export.Accesses.Count -Expected 4
+Test-Assert -Name 'connections 行数' -Actual $export.Connections.Count -Expected 2
+
+$totalCalls = 0
+foreach ($row in $export.Calls) { $totalCalls += [int]$row.count }
+Test-Assert -Name '调用次数合计' -Actual $totalCalls -Expected 65
+
+$range = Get-ObservationRange -Export $export
+Test-Assert -Name '窗口分钟数' -Actual ([Math]::Round($range.Minutes, 1)) -Expected 4.5
+
+Write-Host ''
+Write-Host '── 4. 归属统计 ───────────────────────────'
+$proc = Get-CallBreakdown -Export $export -By process -Config $config -Top 1
+Test-Assert -Name 'Top 进程' -Actual $proc[0].Key -Expected 'com.android.systemui'
+Test-Assert -Name 'Top 进程调用数' -Actual $proc[0].Calls -Expected 20
+
+$access = Get-AccessBreakdown -Export $export -Config $config
+$loc = $access | Where-Object { $_.Category -eq '位置' }
+$usage = $access | Where-Object { $_.Category -eq '使用记录' }
+Test-Assert -Name '位置：允许次数' -Actual $loc.Allowed -Expected 3
+Test-Assert -Name '使用记录：被拒次数' -Actual $usage.Refused -Expected 6
+
+Write-Host ''
+Write-Host '── 5. 轮询与配对 ─────────────────────────'
+$polling = Get-PollingCandidates -Export $export -Config $config
+Test-Assert -Name '轮询来源数' -Actual $polling.Count -Expected 4
+
+$pairs = @(Get-PairedSources -Export $export -Config $config -MinRows 3)
+Test-Assert -Name '成对来源数' -Actual $pairs.Count -Expected 1
+Test-Assert -Name '成对一致率' -Actual $pairs[0].MatchPct -Expected 100
+
+Write-Host ''
+Write-Host '── 6. A/B 对照 ───────────────────────────'
+$ab = Compare-LabWindows -Export $export -Config $config `
+    -AStart '2026-12-14T10:00:00' -AEnd '2026-12-14T10:02:00' `
+    -BStart '2026-12-14T10:02:00' -BEnd '2026-12-14T10:04:00' -Top 5
+Test-Assert -Name 'A 窗口分钟数' -Actual $ab.Summary.MinutesA -Expected 2
+Test-Assert -Name 'A 窗口总数' -Actual $ab.Summary.TotalA -Expected 26
+Test-Assert -Name 'B 窗口总数' -Actual $ab.Summary.TotalB -Expected 26
+
+Write-Host ''
+Write-Host '── 7. 报告渲染 ───────────────────────────'
+$report = New-AnalysisReport -Export $export -Config $config
+$hasSections = @('调用量 Top 进程', '权限访问', '稳态轮询榜', '成对取样') | Where-Object { $report -like ("*" + $_ + "*") }
+Test-Assert -Name '报告小节数' -Actual @($hasSections).Count -Expected 4
+
+Write-Host ''
+$total = $script:Passed + $script:Failed
+if ($script:Failed -eq 0) {
+    Write-Host ("全部通过：" + $script:Passed + " / " + $total) -ForegroundColor Green
+    exit 0
+} else {
+    Write-Host ("失败：" + $script:Failed + " / " + $total) -ForegroundColor Red
+    exit 1
+}

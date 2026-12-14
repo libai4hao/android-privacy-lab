@@ -1,0 +1,3 @@
+time,end_time,time_ms,app,package,uid,app_kind,routine_system_work,record,category,sensitive,state,count,detail
+2026-12-14T10:00:00+08:00,2026-12-14T10:00:00+08:00,1796000000000,SystemUI,com.android.systemui,1000,系统,true,call,网络,false,top,4,IWifiManager.getConnectionInfo
+2026-12-14T10:01:10+08:00,2026-12-14T10:01:12+08:00,1796000070000,微信,com.tencent.mm,10350,自行安装,false,access,位置,true,bg,2,android:fine_location

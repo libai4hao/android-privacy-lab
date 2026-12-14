@@ -1,0 +1,5 @@
+time,time_ms,end_time,op,uid,package,attribution,count,state,screen_on,result,proxied,source
+2026-12-14T10:01:10+08:00,1796000070000,2026-12-14T10:01:12+08:00,android:fine_location,10350,com.tencent.mm,,2,bg,true,0,false,live
+2026-12-14T10:02:10+08:00,1796000130000,2026-12-14T10:02:12+08:00,android:get_usage_stats,10350,com.tencent.mm,,6,bg,true,3,false,live
+2026-12-14T10:03:10+08:00,1796000190000,2026-12-14T10:03:11+08:00,android:camera,10350,com.tencent.mm,,1,bg,true,3,false,live
+2026-12-14T10:03:40+08:00,1796000220000,2026-12-14T10:03:41+08:00,android:fine_location,10097,com.heytap.accessory,,1,fgsvc,true,0,false,live

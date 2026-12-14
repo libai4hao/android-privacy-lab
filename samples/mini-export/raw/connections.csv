@@ -1,0 +1,3 @@
+time,time_ms,end_time,uid,protocol,address,port,sockets,state,screen_on,sent_bytes,received_bytes,sent_in_background_bytes
+2026-12-14T10:00:40+08:00,1796000040000,2026-12-14T10:00:41+08:00,10350,TCP,203.0.113.10,443,2,bg,true,8192,4096,8192
+2026-12-14T10:02:40+08:00,1796000160000,2026-12-14T10:02:41+08:00,10350,UDP,198.51.100.20,8080,1,bg,true,512,256,512

@@ -1,0 +1,99 @@
+# Android Privacy Lab
+
+把安卓上「谁在后台偷偷读什么、读得多频繁、哪个开关真能关掉它」变成可复现的分析流程。
+
+数据源是 [揪咪 Jiumi](https://github.com/ybblab/Jiumi) 的导出日志（调用追踪 + AppOps 访问 + 网络连接），分析脚本负责归属、频率、配对与 A/B 对照，设备脚本负责在 ColorOS 上**回读确认改动是否真的落地**——这一点比分析本身更容易出错。
+
+典型产出：一份能指着具体进程和具体开关说话的来源报告，而不是"感觉后台很吵"。
+
+## 目录结构
+
+```
+android-privacy-lab/
+├─ config/
+│  ├─ settings.psd1          adb 路径、设备序列号、工作目录、判定阈值
+│  ├─ categories.psd1        家族归属、op 分类、已知行为特征
+│  └─ local.psd1             本机覆盖（已 gitignore，见 local.psd1.example）
+├─ lib/
+│  ├─ common.ps1             配置、adb、导出包读取、Markdown 渲染
+│  ├─ analyze.ps1            三口径归属 + 轮询榜 + 成对识别 + 报告
+│  ├─ abtest.ps1             等长窗口 A/B 对照
+│  └─ device.ps1             设备体检（停用/进程/分组/白名单/开关）
+├─ scripts/
+│  ├─ Invoke-Export.ps1      拉取并解压手机上的最新导出包
+│  ├─ Invoke-Analyze.ps1     生成来源分析报告
+│  ├─ Invoke-AbTest.ps1      两窗口频率对比
+│  ├─ Invoke-DeviceCheck.ps1 设备侧回读确认
+│  └─ Invoke-UiTap.ps1       adb 驱动的 UI 操作（dump/点击/输入）
+├─ docs/
+│  ├─ 方法论.md              三层模型、四口径、归因规则、A/B 约束
+│  ├─ ColorOS-权限边界.md    哪些写操作会被静默拒绝
+│  └─ 设备操作手册.md        UI 自动化与导出日志的踩坑清单
+├─ samples/                  脱敏的最小导出样例（自检用）
+├─ tests/SelfTest.ps1        离线自检，不依赖手机
+└─ out/                      报告输出目录（已 gitignore）
+```
+
+## 快速开始
+
+```powershell
+# 0. 首次使用：把本机的 adb 路径和（可选）设备序列号写进 config/local.psd1
+Copy-Item .\config\local.psd1.example .\config\local.psd1
+
+# 1. 手机上导出日志（揪咪 › 设置 › 日志 › 导出日志 › 全部记录 › 导出 › 保存到「全部文件」）
+.\scripts\Invoke-Export.ps1
+
+# 2. 来源分析（默认分析整包；加 -Start/-End 可只统计某段时间）
+.\scripts\Invoke-Analyze.ps1 -Export <上一步打印的目录> -Out .\out\report.md
+.\scripts\Invoke-Analyze.ps1 -Export <同上> -Out .\out\report-today.md -Start 2026-12-14
+
+# 3. 改一个开关 → 等 15 分钟 → 再导出 → 对照
+.\scripts\Invoke-AbTest.ps1 -Export <新导出> `
+    -WindowAStart 21:45 -WindowAEnd 22:02 -LabelA "改前" `
+    -WindowBStart 22:02 -WindowBEnd 22:19 -LabelB "改后"
+
+# 4. 回读确认改动真的生效（ColorOS 上这步不能省）
+.\scripts\Invoke-DeviceCheck.ps1 `
+    -Package com.tencent.mm -ProcessPattern tencent.mm
+
+# 离线自检（不需要手机）
+.\tests\SelfTest.ps1
+```
+
+## 分析输出长什么样
+
+`Invoke-Analyze.ps1` 生成七个小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、重点关注接口、已知行为特征。
+
+两条判读规矩写在报告里，也写在 [方法论](docs/方法论.md)：
+
+- **被拒 ≠ 没发生**：`result=3` 是"反复尝试但被挡住"，算开销、不算泄露。
+- **成对 ≠ 两份**：同一方法下两组记录的时间戳有 90% 以上重合（以小集合为分母，且至少 20 行），判为同一事件的重复记账，整改收益只有一份。阈值在 `Get-PairedSources` 的 `MinRows` / 比例参数里调。
+
+## 一个已跑通的案例
+
+实测机型：OnePlus PKG110 / Android 15 / ColorOS。四天数据 214,359 次 Wi-Fi 状态查询，来源拆解：
+
+| 来源 | 占比 | 处理结果 |
+| --- | --- | --- |
+| 设备快连 `com.heytap.accessory` | 45.6% | 停用；但进程存活了约 3 小时才退出（停用只挡新启动） |
+| SystemUI `SysUiNetwork` | 22.9% | 关「显示实时网速」后与下一行一起减半（−48%） |
+| Play 服务 `GoogleLocationS` | 22.9% | 与 SystemUI 时间戳完全同步，属同一事件的重复记账 |
+| `com.oplus.cosa` | 6.4% | 未找到开关 |
+
+对照组证伪了一个直觉：关「Wi-Fi 扫描始终可用」对这批查询没有任何影响（6.1 → 6.0 次/分），不必为它牺牲定位精度。
+
+## 配置约定
+
+- `config/settings.psd1` 是默认值，`config/local.psd1` 覆盖它，**本机路径只写在 local 里**，不进版本库。
+- `settings.psd1` 的 `AdbPath` 留空时按 PATH → `ANDROID_HOME` → 常见 SDK 位置顺序查找，找不到才报错。
+- 新增厂商/新 op 类别只改 `categories.psd1`，不改代码。
+
+## 环境要求
+
+- PowerShell 5.1 或 7.x（脚本统一 UTF-8 带 BOM，两种版本都能直接跑）
+- 一台开了 USB/无线调试的安卓机 + platform-tools
+- 手机上装好揪咪（导出用；分析本身不需要应用在线）
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。
