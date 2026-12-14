@@ -80,6 +80,14 @@ Test-Assert -Name '使用记录：被拒次数' -Actual $usage.Refused -Expected
 Test-Assert -Name 'result=4 计入允许' -Actual (Resolve-ResultGroup -Result '4' -Config $config) -Expected 'Allowed'
 Test-Assert -Name 'result=3 计入被拒' -Actual (Resolve-ResultGroup -Result '3' -Config $config) -Expected 'Refused'
 
+$matrix = @(Get-ProcessAccessBreakdown -Export $export -Config $config)
+Test-Assert -Name '进程×权限 行数' -Actual $matrix.Count -Expected 2
+$mmRow = $matrix | Where-Object { $_.Package -eq 'com.tencent.mm' }
+Test-Assert -Name 'uid 对齐：微信进程' -Actual $mmRow.Process -Expected 'com.tencent.mm:push'
+Test-Assert -Name '微信允许次数' -Actual $mmRow.Allowed -Expected 2
+Test-Assert -Name '微信被拒次数' -Actual $mmRow.Refused -Expected 7
+Test-Assert -Name '微信主要类别' -Actual $mmRow.TopCategory -Expected '使用记录'
+
 Write-Host ''
 Write-Host '── 5. 轮询与配对 ─────────────────────────'
 $polling = Get-PollingCandidates -Export $export -Config $config

@@ -60,13 +60,17 @@
     }
 
     # 值得单独盯的接口（calls.csv 的 interface，或 interface.method），用于「重点关注」小节。
-    # 只写 interface 名时，该接口下所有方法合并计数。
+    # 只写 interface 名时，该接口下所有方法合并计数。只收实测出现过的接口——
+    # ISensorManager 在一台机器 8 天数据里一次没出现，留着只会让那栏永远空着。
     WatchMethods = @(
         @{ Name = 'Wi-Fi 状态查询';   Key = 'IWifiManager.getConnectionInfo' }
         @{ Name = '运行中进程枚举';   Key = 'IActivityManager.getRunningAppProcesses' }
         @{ Name = '已装应用枚举';     Key = 'IPackageManager' }
         @{ Name = '剪贴板读取';       Key = 'IClipboard' }
-        @{ Name = '传感器批量读取';   Key = 'ISensorManager' }
+        @{ Name = '订阅/设备标识';    Key = 'IPhoneSubInfo' }
+        @{ Name = '电话状态';         Key = 'ITelephony' }
+        @{ Name = '账号列表';         Key = 'IAccountManager' }
+        @{ Name = '位置服务';         Key = 'ILocationManager' }
     )
 
     # 明确已知的「行为特征」，用于在报告里直接给出判断而不是让读者自己猜。

@@ -235,6 +235,80 @@ function Get-PairedSources {
     return @($output | Sort-Object -Property @{ Expression = 'Rows'; Descending = $true }, @{ Expression = 'Method'; Descending = $false }, @{ Expression = 'ProcessA'; Descending = $false }, @{ Expression = 'ProcessB'; Descending = $false })
 }
 
+function Get-ProcessAccessBreakdown {
+    <#
+        把访问层挂到调用层的进程上：按 uid 对齐 accesses 的 package 与 calls 的 process。
+        给出「谁在问权限、问到了几次、被拒几次、主要在问哪类」——两张表各看各的时候看不出来的东西。
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Export,
+        [Parameter(Mandatory = $true)]$Config,
+        [int]$Top = 15
+    )
+
+    if ($Export.Accesses.Count -eq 0) { return @() }
+
+    # uid → 进程名列表（同一个 uid 常被多个包共用，例如 android.uid.system=1000）
+    $procsByUid = @{}
+    foreach ($group in ($Export.Calls | Group-Object -Property uid)) {
+        $list = @($group.Group | Group-Object -Property process | Sort-Object -Property @{ Expression = 'Count'; Descending = $true }, @{ Expression = 'Name'; Descending = $false } | ForEach-Object { "$($_.Name)" })
+        $procsByUid["$($group.Name)"] = $list
+    }
+
+    $buckets = @{}
+    foreach ($row in $Export.Accesses) {
+        $uid = "$($row.uid)"
+        $key = $uid + '|' + "$($row.package)"
+        if (-not $buckets.ContainsKey($key)) {
+            # 优先找进程名以包名开头的那个；找不到说明这个 uid 被多个包共用，标注出来。
+            $process = '(无对应调用)'
+            if ($procsByUid.ContainsKey($uid)) {
+                $list = @($procsByUid[$uid])
+                $own = @($list | Where-Object { $_ -eq "$($row.package)" -or $_ -like ("$($row.package):*") })
+                if ($own.Count -gt 0) { $process = $own[0] }
+                elseif ($list.Count -gt 0) { $process = $list[0] + '（uid 共用）' }
+            }
+            $buckets[$key] = [pscustomobject]@{
+                Package   = "$($row.package)"
+                Uid       = $uid
+                Process   = $process
+                Allowed   = 0
+                Refused   = 0
+                Calls     = 0
+                CatCounts = @{}
+            }
+        }
+        $b = $buckets[$key]
+        $count = [int]$row.count
+        $b.Calls += $count
+        if ((Resolve-ResultGroup -Result $row.result -Config $Config) -eq 'Allowed') { $b.Allowed += $count } else { $b.Refused += $count }
+        $cat = (Resolve-OpCategory -Op $row.op -Config $Config).Name
+        if (-not $b.CatCounts.ContainsKey($cat)) { $b.CatCounts[$cat] = 0 }
+        $b.CatCounts[$cat] = $b.CatCounts[$cat] + $count
+    }
+
+    $result = @()
+    foreach ($b in $buckets.Values) {
+        $topCat = ''
+        $topCatVal = -1
+        foreach ($cat in $b.CatCounts.Keys) {
+            if ($b.CatCounts[$cat] -gt $topCatVal) { $topCatVal = $b.CatCounts[$cat]; $topCat = $cat }
+        }
+        $result += [pscustomobject]@{
+            Package   = $b.Package
+            Process   = $b.Process
+            Uid       = $b.Uid
+            Allowed   = $b.Allowed
+            Refused   = $b.Refused
+            Total     = $b.Calls
+            RefusePct = if ($b.Calls -gt 0) { [Math]::Round(100.0 * $b.Refused / $b.Calls, 1) } else { 0 }
+            TopCategory = $topCat
+            TopCategoryCalls = $topCatVal
+        }
+    }
+    return @($result | Sort-Object -Property @{ Expression = 'Total'; Descending = $true }, @{ Expression = 'Package'; Descending = $false } | Select-Object -First $Top)
+}
+
 function New-AnalysisReport {
     <# 生成 Markdown 分析报告。 #>
     param(
@@ -306,6 +380,30 @@ function New-AnalysisReport {
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('> ' + (Format-ResultLegend -Config $Config))
     [void]$sb.AppendLine('')
+
+    # 3. 进程 × 权限（按 uid 把访问层挂到调用层）
+    $accessByProcess = @(Get-ProcessAccessBreakdown -Export $Export -Config $Config -Top $TopN)
+    if ($accessByProcess.Count -gt 0) {
+        $sec++
+        [void]$sb.AppendLine("## $sec. 进程 × 权限访问（按 uid 对齐）")
+        [void]$sb.AppendLine('')
+        $procAccessRows = @()
+        foreach ($item in $accessByProcess) {
+            $procAccessRows += [pscustomobject]@{
+                包名   = $item.Package
+                进程   = $item.Process
+                允许   = (Format-Number $item.Allowed)
+                被拒   = (Format-Number $item.Refused)
+                被拒占比 = "$(Format-Rate $item.RefusePct) %"
+                主要类别 = ($item.TopCategory + '（' + (Format-Number $item.TopCategoryCalls) + '）')
+            }
+        }
+        $cols = [ordered]@{ '包名' = '包名'; '进程' = '进程'; '允许' = '允许'; '被拒' = '被拒'; '被拒占比' = '被拒占比'; '主要类别' = '主要类别' }
+        [void]$sb.AppendLine((New-MarkdownTable -Rows $procAccessRows -Columns $cols))
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('> 对齐键是 `uid`：`accesses.csv` 只有包名，`calls.csv` 只有进程名，uid 是两边唯一共有的标识。`（uid 共用）` 表示该 uid 上有多个包（如 `android.uid.system`），进程列只是该 uid 调用最多的那个，不代表这行就是它干的；`(无对应调用)` 表示调用层没有该 uid 的记录。')
+        [void]$sb.AppendLine('')
+    }
 
     # 3. 家族对照
     $sec++
