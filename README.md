@@ -33,7 +33,8 @@ android-privacy-lab/
 ├─ docs/
 │  ├─ 方法论.md              三层模型、四口径、归因规则、A/B 约束
 │  ├─ ColorOS-权限边界.md    哪些写操作会被静默拒绝
-│  └─ 设备操作手册.md        UI 自动化与导出日志的踩坑清单
+│  ├─ 设备操作手册.md        UI 自动化与导出日志的踩坑清单
+│  └─ 分享-方法论底稿.md     对外文章底稿（素材取自实测记录）
 ├─ PSScriptAnalyzerSettings.psd1  静态检查基线（CI 与本地共用）
 ├─ samples/                  脱敏的最小导出样例（自检用）
 ├─ tests/SelfTest.ps1        离线自检，不依赖手机
