@@ -43,26 +43,37 @@ $exportDir = $config.Settings.DeviceExportDir
 if ([string]::IsNullOrWhiteSpace($exportDir)) { $exportDir = '/sdcard' }
 
 if (-not $Name) {
-    $listing = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "ls -t $exportDir/jiumi-*.zip 2>/dev/null | head -1")
-    $Name = ($listing | Select-Object -First 1)
-    if ([string]::IsNullOrWhiteSpace($Name)) {
-        throw "手机上没找到导出包（$exportDir/jiumi-*.zip）。先在揪咪里执行一次导出。"
+    # 系统存档器会把包存到用户选的目录（实测常落在「我的文件」这类带空格的目录），
+    # 只盯根目录会漏，所以在 DeviceExportDir 下找 3 层，按 mtime 取最新。
+    $listing = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "find -L '$exportDir' -maxdepth 3 -type f -name 'jiumi-*.zip' 2>/dev/null")
+    $candidates = @($listing | Where-Object { "$_" -match 'jiumi-.*\.zip\s*$' } | ForEach-Object { "$_".Trim() })
+    if ($candidates.Count -eq 0) {
+        throw "手机上没找到导出包（在 $exportDir 下 3 层内找 jiumi-*.zip）。先在揪咪里导出一次，或用 -Name 指定完整路径。"
     }
-    $Name = "$Name".Trim()
+    $best = $null
+    $bestTime = -1
+    foreach ($c in $candidates) {
+        $mtime = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "stat -c %Y '$c' 2>/dev/null") | Select-Object -First 1
+        $ts = 0
+        if ("$mtime" -match '(\d{9,})') { $ts = [long]$Matches[1] }
+        if ($ts -gt $bestTime) { $bestTime = $ts; $best = $c }
+    }
+    if ([string]::IsNullOrWhiteSpace($best)) { $best = $candidates[0] }
+    $Name = $best
 }
 
 $devicePath = if ($Name.StartsWith('/')) { $Name } else { "$exportDir/$Name" }
-$sizeLine = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "ls -l $devicePath")
+$sizeLine = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "ls -l '$devicePath'")
 if ("$sizeLine" -match 'No such file') { throw "手机上不存在：$devicePath" }
 
 # 刚导出完时文件还在增长，早拉会得到截断的 zip。等连续两次大小一致再拉（最多等 20 秒）。
 # 大小先按 `ls -l` 的文本解析；不同 ROM 的列顺序/时间格式不一样，解析不出时退回 `stat -c %s`。
 function Get-RemoteSize {
     param([string]$AdbPath, [string]$Serial, [string]$Path)
-    $line = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "ls -l $Path")
+    $line = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "ls -l '$Path'")
     $text = "$line"
     if ($text -match '\s(\d+)\s+\d{4}-\d{2}-\d{2}') { return [long]$Matches[1] }
-    $stat = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "stat -c %s $Path")
+    $stat = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "stat -c %s '$Path'")
     $statText = "$stat".Trim()
     if ($statText -match '^(\d+)$') { return [long]$Matches[1] }
     return -1
