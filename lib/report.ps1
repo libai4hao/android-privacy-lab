@@ -19,7 +19,10 @@ function New-AnalysisReport {
         [double]$PairMinRatio = 0.9,
         [string[]]$ExtraBy = @(),
         [ValidateSet('span', 'covered')][string]$RateBasis = 'span',
-        [switch]$Advise
+        [switch]$Advise,
+        # 设备指纹（品牌 型号 / Android 版本 / ROM / 揪咪版本）。调用方有设备就传，
+        # 离线分析不传时抬头写「未采集」——报告里没有这个信息，跨包对比就对不上机型。
+        $DeviceFingerprint
     )
 
     $range = Get-ObservationRange -Export $Export
@@ -47,6 +50,13 @@ function New-AnalysisReport {
         [void]$sb.AppendLine('- 监测覆盖：' + ('{0:N1}' -f $range.CoveredMinutes) + ' 分钟 / ' + $range.SessionCount + ' 个会话 / ' + $range.Interruptions + ' 次中断（sessions.csv）。' + $coverBasis + '。')
     }
     [void]$sb.AppendLine('- 记录规模：调用 ' + (Format-Number $totalCalls) + ' 次 / ' + (Format-Number $Export.Calls.Count) + ' 行；权限访问 ' + (Format-Number $totalAccess) + ' 次 / ' + (Format-Number $Export.Accesses.Count) + ' 行；网络连接 ' + (Format-Number $totalConn) + ' 个（sockets 求和） / ' + (Format-Number $Export.Connections.Count) + ' 行')
+    if ($DeviceFingerprint -and "$($DeviceFingerprint.Device)") {
+        $fingerprint = '设备：' + $DeviceFingerprint.Device
+        if ("$($DeviceFingerprint.JiumiVersion)") { $fingerprint += ' / 揪咪 ' + $DeviceFingerprint.JiumiVersion }
+        [void]$sb.AppendLine('- ' + $fingerprint)
+    } else {
+        [void]$sb.AppendLine('- 设备：未采集（本次分析没有可用的 adb 连接；跨机型对比前先补上机型与系统版本）')
+    }
     [void]$sb.AppendLine('')
 
     # ── 进程榜 ──

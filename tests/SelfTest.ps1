@@ -325,22 +325,26 @@ Test-Assert -Name '空行对象不校验' -Actual (Test-CsvColumns -Path 'x.csv'
 
 # 防回归：Import-JiumiExport 的 schema 路径必须真实命中文件。
 # 写错过层级时（raw/ 前缀丢掉）Test-Path 永远 False，校验静默全跳过——比没有校验更危险。
-# 用 tamper 过表头的临时拷贝验证：缺列必须在导入处炸出来。
-$tamperDir = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-tamper-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $tamperDir -Force | Out-Null
-Copy-Item -Recurse $sample (Join-Path $tamperDir 'pkg')
-$callsCsv = Join-Path $tamperDir 'pkg\raw\calls.csv'
+# 用 tamper 过表头的临时拷贝验证：缺列必须在导入处炸出来。两张表各自独立拷贝，
+# 否则第一处 tamper 让 Import 先炸在 calls 上，sessions 的断言会被 calls 的报错误导。
+$tamperRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-tamper-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tamperRoot -Force | Out-Null
+$callTamperDir = Join-Path $tamperRoot 'calls'
+Copy-Item -Recurse $sample (Join-Path $callTamperDir 'pkg')
+$callsCsv = Join-Path $callTamperDir 'pkg\raw\calls.csv'
 (Get-Content -LiteralPath $callsCsv -Raw) -replace 'interface', 'interface_x' | Set-Content -LiteralPath $callsCsv -Encoding UTF8 -NoNewline
 $tamperMsg = ''
-try { Import-JiumiExport -Path (Join-Path $tamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperMsg = "$($_.Exception.Message)" }
+try { Import-JiumiExport -Path (Join-Path $callTamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperMsg = "$($_.Exception.Message)" }
 Test-Assert -Name '篡改 calls 表头在导入处被拦' -Actual ($tamperMsg -like '*raw/calls.csv 缺少列 interface*') -Expected $true
 # sessions.csv 与 raw/ 同级，也要被同一条路径覆盖（../sessions.csv 写法会指向父目录，永远查无此文件）。
-$sessCsv = Join-Path $tamperDir 'pkg\sessions.csv'
+$sessTamperDir = Join-Path $tamperRoot 'sessions'
+Copy-Item -Recurse $sample (Join-Path $sessTamperDir 'pkg')
+$sessCsv = Join-Path $sessTamperDir 'pkg\sessions.csv'
 (Get-Content -LiteralPath $sessCsv -Raw) -replace 'covered_minutes', 'covered_minutes_x' | Set-Content -LiteralPath $sessCsv -Encoding UTF8 -NoNewline
 $tamperSessMsg = ''
-try { Import-JiumiExport -Path (Join-Path $tamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperSessMsg = "$($_.Exception.Message)" }
+try { Import-JiumiExport -Path (Join-Path $sessTamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperSessMsg = "$($_.Exception.Message)" }
 Test-Assert -Name '篡改 sessions 表头在导入处被拦' -Actual ($tamperSessMsg -like '*sessions.csv 缺少列 covered_minutes*') -Expected $true
-Remove-Item -LiteralPath $tamperDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $tamperRoot -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ''
 Write-Host '── 14. AppOps 文本解析 ───────────────────'
@@ -410,6 +414,32 @@ Test-Assert -Name '设备：Doze 白名单整段匹配' -Actual (Test-DozeWhitel
 # com.tencent.mm 必须不命中 com.tencent.mm:push 这类前缀——白名单匹配靠逗号边界。
 Test-Assert -Name '设备：白名单不误命中前缀' -Actual (Test-DozeWhitelisted -Package 'com.tencent' -AdbPath 'stub' -Serial 'x') -Expected $false
 Test-Assert -Name '设备：停用包列表' -Actual ((Get-DisabledPackages -AdbPath 'stub' -Serial 'x') -join ',') -Expected 'com.heytap.accessory,com.oplus.dmp'
+
+# 设备指纹：报告抬头要写「哪台设备、哪个系统、哪个揪咪版本」。fixture 值抄自真机 getprop。
+${function:Invoke-Adb} = New-AdbStub @{
+    'getprop ro.product.brand'  = @('OnePlus')
+    'getprop ro.product.model'  = @('PKG110')
+    'getprop ro.build.version.release' = @('17')
+    'getprop ro.build.version.oplusrom' = @('V17.0.0')
+    'dumpsys package com.ybblab.jiumi'  = @('    versionCode=35 minSdk=30 targetSdk=35', '    versionName=0.15.6')
+}
+$fp = Get-DeviceFingerprint -AdbPath 'stub' -Serial 'x'
+Test-Assert -Name '设备指纹：机型' -Actual $fp.Device -Expected 'OnePlus PKG110 / Android 17 / V17.0.0'
+Test-Assert -Name '设备指纹：揪咪版本' -Actual $fp.JiumiVersion -Expected '0.15.6'
+${function:Invoke-Adb} = $savedInvokeAdb
+
+# marketname 为空时靠 brand+model 兜底；揪咪没装时版本留空。
+${function:Invoke-Adb} = New-AdbStub @{
+    'getprop ro.product.brand'  = @('OnePlus')
+    'getprop ro.product.model'  = @('PKG110')
+    'getprop ro.build.version.release' = @('17')
+    'getprop ro.build.version.oplusrom' = @('')
+    'getprop ro.oplus.version'  = @('ColorOS V15.0.1')
+    'dumpsys package com.ybblab.jiumi'  = @('Service not found')
+}
+$fp2 = Get-DeviceFingerprint -AdbPath 'stub' -Serial 'x'
+Test-Assert -Name '设备指纹：rom 回退 ro.oplus.version' -Actual $fp2.Device -Expected 'OnePlus PKG110 / Android 17 / ColorOS V15.0.1'
+Test-Assert -Name '设备指纹：揪咪未装留空' -Actual $fp2.JiumiVersion -Expected ''
 ${function:Invoke-Adb} = $savedInvokeAdb
 
 # 进程存活：ps -A 的 PID/NAME 两列；模式按字面匹配。

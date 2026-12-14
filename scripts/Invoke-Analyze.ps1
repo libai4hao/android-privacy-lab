@@ -60,6 +60,7 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path (Join-Path $root 'lib') 'common.ps1')
 . (Join-Path (Join-Path $root 'lib') 'stats.ps1')
 . (Join-Path (Join-Path $root 'lib') 'report.ps1')
+. (Join-Path (Join-Path $root 'lib') 'device.ps1')
 
 $config = Get-LabConfig
 if ($TopN -le 0) { $TopN = [int]$config.Settings.TopN }
@@ -92,8 +93,57 @@ $allowedBy = @('interface', 'thread', 'state')
 foreach ($by in $extra) {
     if ($allowedBy -notcontains $by) { throw ("-ExtraBreakdown 只支持 " + ($allowedBy -join ' / ') + "，收到：$by") }
 }
-$report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra -RateBasis $basis -PairMinRows $PairMinRows -PairMinRatio $PairMinRatio -Advise:$Advise
+
+# 设备指纹：有设备在线就采（机型 / Android / ROM / 揪咪版本），写进报告抬头。
+# 采不到不拦分析——设备信息是加分项，离线分析本来就无设备可问。
+$deviceInfo = $null
+try {
+    $adbPath = Resolve-AdbPath -Config $config
+    $serial = Resolve-DeviceSerial -Config $config -AdbPath $adbPath
+    $deviceInfo = Get-DeviceFingerprint -AdbPath $adbPath -Serial $serial
+} catch {
+    Write-LabNote ('设备信息未采集（' + $_.Exception.Message.Split("`n")[0].Trim() + '）')
+}
+
+$report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra -RateBasis $basis -PairMinRows $PairMinRows -PairMinRatio $PairMinRatio -Advise:$Advise -DeviceFingerprint $deviceInfo
 Write-Host $report
+
+# 追加一行到 out/index.csv：跨包对比时不用翻历史报告。
+# 失败只告警不拦——索引是加分项，报告已经生成成功了。
+try {
+    $indexPath = Join-Path (Split-Path -Parent $Out) 'index.csv'
+    $topPoll = $null
+    $pollingIndex = @(Get-PollingCandidates -Export $data -Config $config -Basis $basis)
+    if ($pollingIndex.Count -gt 0) { $topPoll = $pollingIndex[0] }
+    $totalCallsIndex = 0
+    foreach ($row in $data.Calls) { $totalCallsIndex += [int]$row.count }
+    $indexRow = [pscustomobject]@{
+        时间       = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+        导出包     = Split-Path -Leaf $data.Directory
+        起始       = "$($data.FirstTime)"
+        结束       = "$($data.LastTime)"
+        调用次数   = $totalCallsIndex
+        Top轮询者  = if ($topPoll) { $topPoll.Process + ' ' + $topPoll.Interface + '.' + $topPoll.Method } else { '' }
+        次每分     = if ($topPoll) { $topPoll.PerMinute } else { '' }
+        频率口径   = $basis
+        设备       = if ($deviceInfo -and "$($deviceInfo.Device)") { $deviceInfo.Device } else { '未采集' }
+        揪咪版本   = if ($deviceInfo) { "$($deviceInfo.JiumiVersion)" } else { '' }
+    }
+    $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+    $exists = Test-Path -LiteralPath $indexPath
+    if (-not $exists) {
+        [System.IO.File]::WriteAllText($indexPath, (($indexRow.PSObject.Properties.Name -join ',') + "`r`n"), $utf8Bom)
+    }
+    $line = ($indexRow.PSObject.Properties | ForEach-Object {
+        $v = "$($_.Value)"
+        if ($v -match '[",\r\n]') { $v = '"' + ($v -replace '"', '""') + '"' }
+        $v
+    }) -join ','
+    [System.IO.File]::AppendAllText($indexPath, ($line + "`r`n"), $utf8Bom)
+    Write-LabNote ('已追加索引行 ' + $indexPath)
+} catch {
+    Write-Warning ('索引写入失败（不影响报告）：' + $_.Exception.Message)
+}
 
 if (-not $config.Settings.KeepWorkDir -and $data.Extracted) {
     # 只清自己（传 zip 时）解出来的临时目录。传目录说明是 Invoke-Export 准备好的工作区，

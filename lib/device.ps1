@@ -19,6 +19,59 @@ $script:BucketNames = @{
     50 = '从不 NEVER'
 }
 
+function Get-DeviceFingerprint {
+    <#
+        采集「哪台设备、哪个系统、哪个揪咪版本」，供分析报告抬头与跨包对比用。
+        全部只读，统一走 Invoke-Adb（测试可以打桩）。任何一步拿不到都降级为空串
+        而不是中断分析——设备信息是加分项，没有它报告照出（离线分析传目录/zip
+        时本来就没有设备可问）。
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$AdbPath,
+        [Parameter(Mandatory = $true)][string]$Serial
+    )
+
+    $prop = {
+        param($Name)
+        # getprop 查不到时输出为空；设备断开时 Invoke-Adb 会把 adb 的错误行也吐回来，
+        # Trim 后按"是合法的属性值才算数"过滤——错误消息一律丢弃。
+        # 注意数组字面量：@('shell', 'getprop ' + $Name) 会被 PowerShell 拆成 3 个元素
+        #（join 后多一个空格），必须先把表达式算好：@('shell', ('getprop ' + $Name))。
+        $lines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('getprop ' + $Name)))
+        $v = ("$($lines | Select-Object -First 1)").Trim()
+        if ($v -match '^(adb|error|.*not found)' -or $v -match '\s{2,}') { return '' }
+        return $v
+    }
+
+    $model = & $prop 'ro.product.model'
+    $brand = & $prop 'ro.product.brand'
+    $android = & $prop 'ro.build.version.release'
+    # ColorOS 的 ROM 版本可能挂在 ro.build.version.oplusrom 或 ro.oplus.version，取非空那个。
+    $rom = & $prop 'ro.build.version.oplusrom'
+    if (-not $rom) { $rom = & $prop 'ro.oplus.version' }
+
+    $jiumi = ''
+    try {
+        $pkgLines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'dumpsys package com.ybblab.jiumi'))
+        $verLine = @($pkgLines | Select-String -Pattern 'versionName=([^\s]+)' | Select-Object -First 1)
+        if ($verLine) { $jiumi = $verLine.Matches[0].Groups[1].Value }
+    } catch [System.Exception] {
+        # 揪咪可能没装（dumpsys 对不存在的包输出 "Service not found" 或抛错）。
+        # 设备信息是加分项，这里刻意吞掉异常降级为空版本——分析不依赖它。
+        Write-Debug ('揪咪版本采集失败：' + $_.Exception.Message)
+    }
+
+    $device = ''
+    if ($brand -or $model) { $device = ("$brand $model").Trim() }
+    if ($device -and $android) { $device += ' / Android ' + $android }
+    if ($rom) { $device += ' / ' + $rom }
+
+    return [pscustomobject]@{
+        Device   = $device
+        JiumiVersion = $jiumi
+    }
+}
+
 function Get-PackageState {
     <# 读 dumpsys package，取 User 0 的 enabled / stopped。enabled=0 默认,1 启用,2 禁用,3 用户停用,4 用户启用。 #>
     param(

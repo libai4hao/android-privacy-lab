@@ -77,11 +77,13 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 
 `Invoke-Analyze` 只清理**自己**解压出来的临时目录；`Invoke-Export` 解出来的目录会保留，可以接着拿去做 A/B。
 
+每次分析成功后会在报告同目录的 `index.csv` 里**追加一行**（时间、导出包、跨度、调用次数、Top 轮询者与频率、口径、设备、揪咪版本）：跨包对比时先看这张表，不用翻历史报告。文件带 UTF-8 BOM，Excel 直接打开不乱码；分析失败不会写行，报告成功但索引写入失败只告警不拦。
+
 > 分享报告前先看一眼「域名查询」小节：里面的域名列表约等于浏览与通信痕迹，`out/` 已被 gitignore，但导出的报告文件本身不会脱敏。
 
 ## 分析输出长什么样
 
-`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层，带 `proxied=1` 的代理标签）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、网络连接（按字节：上行/下行/后台上行/socket）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、监测启停（`raw/monitor_events.csv`，中断原因只列次数最多的前 5 个）、重点关注接口、已知行为特征。三个开关会改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度、`-RateBasis covered` 用监测覆盖分钟当频率分母、`-Advise` 追加「可动作性」：只覆盖 `categories.psd1` 的 `KnownPollers`，没写 `Action` 的会标「暂无已验证的动作」，不推断未知进程。「已知行为特征」与「可动作性」都按包名基名做**全量**合计（`com.tencent.mm:push` 归到 `com.tencent.mm`），不受 `-TopN` 影响。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度与 `sessions.csv` 的监测覆盖分钟数。
+`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层，带 `proxied=1` 的代理标签）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、网络连接（按字节：上行/下行/后台上行/socket）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、监测启停（`raw/monitor_events.csv`，中断原因只列次数最多的前 5 个）、重点关注接口、已知行为特征。三个开关会改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度、`-RateBasis covered` 用监测覆盖分钟当频率分母、`-Advise` 追加「可动作性」：只覆盖 `categories.psd1` 的 `KnownPollers`，没写 `Action` 的会标「暂无已验证的动作」，不推断未知进程。「已知行为特征」与「可动作性」都按包名基名做**全量**合计（`com.tencent.mm:push` 归到 `com.tencent.mm`），不受 `-TopN` 影响。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度、`sessions.csv` 的监测覆盖分钟数，以及**设备与揪咪版本**（有 adb 连接时自动采集 `getprop` + `dumpsys`，离线分析标「未采集」）。
 
 两条判读规矩写在报告里，也写在 [方法论](docs/方法论.md)：
 
