@@ -74,11 +74,12 @@
     )
 
     # 明确已知的「行为特征」，用于在报告里直接给出判断而不是让读者自己猜。
+    # Action 只在 -Advise 时输出：写「已验证能做到什么」，没验证过就留空，不要写猜测。
     KnownPollers = @(
-        @{ Process = 'com.heytap.accessory'; Note = '设备快连：前台服务双线程按秒级频率查 Wi-Fi 状态，停用后需确认进程真的退出（停用只挡新启动）' }
-        @{ Process = 'com.oplus.dmp';        Note = '融合搜索服务：按分钟级读媒体库与运行中进程' }
-        @{ Process = 'com.android.systemui';  Note = 'SystemUI：状态栏网络图标与「显示实时网速」驱动，关掉实时网速可减半' }
-        @{ Process = 'com.google.android.gms.persistent'; Note = 'Play 服务：与 SystemUI 成对取样（时间戳完全同步），不是独立轮询' }
-        @{ Process = 'com.tencent.mm';       Note = '微信：后台大量调用 getRunningAppProcesses，该接口拿不到他人应用列表，属空转' }
+        @{ Process = 'com.heytap.accessory'; Note = '设备快连：前台服务双线程按秒级频率查 Wi-Fi 状态，停用后需确认进程真的退出（停用只挡新启动）'; Action = '可停用 pm disable-user，停用后必须回读进程；实测进程会拖约 3 小时才退出' }
+        @{ Process = 'com.oplus.dmp';        Note = '融合搜索服务：按分钟级读媒体库与运行中进程'; Action = '可停用；但它常被 bound-service 拉起（实测 410 次），停用收益有限' }
+        @{ Process = 'com.android.systemui';  Note = 'SystemUI：状态栏网络图标与「显示实时网速」驱动，关掉实时网速可减半'; Action = '无独立开关；改 settings put system show_network_speed 0，实测 Wi-Fi 查询 -48%' }
+        @{ Process = 'com.google.android.gms.persistent'; Note = 'Play 服务：与 SystemUI 成对取样（时间戳完全同步），不是独立轮询'; Action = '无开关；与 SystemUI 属同一事件，整改收益只算一份' }
+        @{ Process = 'com.tencent.mm';       Note = '微信：后台大量调用 getRunningAppProcesses，该接口拿不到他人应用列表，属空转'; Action = '后台限制写不进去（appops set / set-standby-bucket 均被 ROM 拒绝），只能削触发源' }
     )
 }

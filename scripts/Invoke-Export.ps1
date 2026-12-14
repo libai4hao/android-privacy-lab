@@ -49,6 +49,29 @@ $devicePath = if ($Name.StartsWith('/')) { $Name } else { "$exportDir/$Name" }
 $sizeLine = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "ls -l $devicePath")
 if ("$sizeLine" -match 'No such file') { throw "手机上不存在：$devicePath" }
 
+# 刚导出完时文件还在增长，早拉会得到截断的 zip。等连续两次大小一致再拉（最多等 20 秒）。
+function Get-RemoteSize {
+    param([string]$AdbPath, [string]$Serial, [string]$Path)
+    $line = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "ls -l $Path")
+    $text = "$line"
+    if ($text -match '\s(\d+)\s+\d{4}-\d{2}-\d{2}') { return [long]$Matches[1] }
+    return -1
+}
+
+$prev = -2
+$stable = $false
+for ($i = 0; $i -lt 10; $i++) {
+    $now = Get-RemoteSize -AdbPath $adb -Serial $serial -Path $devicePath
+    if ($now -gt 0 -and $now -eq $prev) { $stable = $true; break }
+    $prev = $now
+    Start-Sleep -Seconds 2
+}
+if (-not $stable) {
+    Write-Warning ("等不到文件大小稳定（最后读到 " + $prev + " 字节），仍继续拉取；如果解压报错说明包被截断了。")
+} else {
+    Write-LabNote ("文件大小已稳定：" + $prev + " 字节")
+}
+
 # 手机上的路径带 /sdcard/，落盘只用文件名，避免拼出嵌套目录。
 $fileName = [System.IO.Path]::GetFileName($devicePath)
 $work = Get-WorkDirectory -Config $config

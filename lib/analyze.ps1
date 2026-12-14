@@ -248,7 +248,8 @@ function Get-PollingCandidates {
         [Parameter(Mandatory = $true)]$Export,
         [Parameter(Mandatory = $true)]$Config,
         [string]$Start,
-        [string]$End
+        [string]$End,
+        [ValidateSet('span', 'covered')][string]$Basis = 'span'
     )
 
     $rows = $Export.Calls
@@ -260,6 +261,8 @@ function Get-PollingCandidates {
     if ($Start -and $End) {
         $minutes = ([datetime]::Parse((Normalize-TimeKey -Value $End)) - [datetime]::Parse((Normalize-TimeKey -Value $Start))).TotalMinutes
     }
+    # 覆盖分钟（sessions.csv）比记录跨度小：关屏/中断那段没数据。按覆盖算频率更高、更接近"运行时有多吵"。
+    if ($Basis -eq 'covered' -and $window.CoveredMinutes -gt 0) { $minutes = $window.CoveredMinutes }
     if ($minutes -le 0) { return @() }
 
     $groups = $rows | Group-Object -Property { "$($_.process)|$($_.interface)|$($_.method)" }
@@ -446,7 +449,9 @@ function New-AnalysisReport {
         [int]$TopN = 15,
         [int]$PairMinRows = 20,
         [double]$PairMinRatio = 0.9,
-        [string[]]$ExtraBy = @()
+        [string[]]$ExtraBy = @(),
+        [ValidateSet('span', 'covered')][string]$RateBasis = 'span',
+        [switch]$Advise
     )
 
     $range = Get-ObservationRange -Export $Export
@@ -557,7 +562,7 @@ function New-AnalysisReport {
     $sec++
     [void]$sb.AppendLine("## $sec. 稳态轮询榜")
     [void]$sb.AppendLine('')
-    $polling = Get-PollingCandidates -Export $Export -Config $Config
+    $polling = Get-PollingCandidates -Export $Export -Config $Config -Basis $RateBasis
     $pollRows = @()
     foreach ($item in ($polling | Select-Object -First $TopN)) {
         $pollRows += [pscustomobject]@{
@@ -575,7 +580,8 @@ function New-AnalysisReport {
         [void]$sb.AppendLine((New-MarkdownTable -Rows $pollRows -Columns $cols))
     }
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('> 频率 = 调用次数 ÷ 窗口分钟数；间隔中位数为相邻两行时间差的中位数。轮询榜只表示「有规律地重复」，不等于「有危害」。')
+    $basisText = if ($RateBasis -eq 'covered') { '监测覆盖分钟（sessions.csv）' } else { '记录首尾跨度' }
+    [void]$sb.AppendLine('> 频率 = 调用次数 ÷ ' + $basisText + '；间隔中位数为相邻两行时间差的中位数。轮询榜只表示「有规律地重复」，不等于「有危害」。换口径会让历史报告不可比，比较时先确认两边的口径。')
     [void]$sb.AppendLine('')
 
     # 5. 成对来源
@@ -643,7 +649,44 @@ function New-AnalysisReport {
         [void]$sb.AppendLine('')
     }
 
-    # 9. 重点关注方法
+    # 9. 监测启停
+    $eventRows = @()
+    if ($Export.PSObject.Properties.Name -contains 'MonitorEvents') { $eventRows = @($Export.MonitorEvents) }
+    if ($eventRows.Count -gt 0) {
+        $byState = @{}
+        $byReason = @{}
+        foreach ($e in $eventRows) {
+            $st = "$($e.state)"
+            if ([string]::IsNullOrWhiteSpace($st)) { $st = '未知' }
+            if (-not $byState.ContainsKey($st)) { $byState[$st] = 0 }
+            $byState[$st] = $byState[$st] + 1
+            $rs = "$($e.reason)"
+            if ([string]::IsNullOrWhiteSpace($rs)) { $rs = '未给原因' }
+            if (-not $byReason.ContainsKey($rs)) { $byReason[$rs] = 0 }
+            $byReason[$rs] = $byReason[$rs] + 1
+        }
+        $sec++
+        [void]$sb.AppendLine("## $sec. 监测启停（raw/monitor_events.csv）")
+        [void]$sb.AppendLine('')
+        $stateTable = @()
+        foreach ($k in ($byState.Keys | Sort-Object)) {
+            $stateTable += [pscustomobject]@{ 事件 = $k; 次数 = (Format-Number $byState[$k]) }
+        }
+        $cols = [ordered]@{ '事件' = '事件'; '次数' = '次数' }
+        [void]$sb.AppendLine((New-MarkdownTable -Rows $stateTable -Columns $cols))
+        [void]$sb.AppendLine('')
+        $reasonTable = @()
+        foreach ($k in ($byReason.Keys | Sort-Object { $byReason[$_] } -Descending | Select-Object -First 5)) {
+            $reasonTable += [pscustomobject]@{ 原因 = $k; 次数 = (Format-Number $byReason[$k]) }
+        }
+        $cols = [ordered]@{ '原因' = '原因'; '次数' = '次数' }
+        [void]$sb.AppendLine((New-MarkdownTable -Rows $reasonTable -Columns $cols))
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('> 这一节只解释「数据为什么断」，不产生结论：`stop` 前后的样本不可比，做 A/B 时窗口要避开中断点。')
+        [void]$sb.AppendLine('')
+    }
+
+    # 10. 重点关注方法
     $sec++
     [void]$sb.AppendLine("## $sec. 重点关注接口")
     [void]$sb.AppendLine('')
@@ -693,6 +736,33 @@ function New-AnalysisReport {
         [void]$sb.AppendLine('')
         foreach ($hit in $hits) { [void]$sb.AppendLine('- **' + $hit.进程 + '**：' + $hit.说明) }
         [void]$sb.AppendLine('')
+    }
+
+    # 建议段：只在明确要求时输出，且只对配置里写死了「已知可动作性」的进程开口。
+    if ($Advise) {
+        $adviceRows = @()
+        foreach ($known in $Config.Categories.KnownPollers) {
+            $stat = $procRows | Where-Object { $_.进程 -eq $known.Process }
+            if (-not $stat) { continue }
+            $action = ''
+            if ($known.ContainsKey('Action')) { $action = "$($known.Action)" }
+            if ([string]::IsNullOrWhiteSpace($action)) { $action = '暂无已验证的动作' }
+            $adviceRows += [pscustomobject]@{
+                进程   = $known.Process
+                调用   = $stat.调用
+                可动作性 = $action
+            }
+        }
+        if ($adviceRows.Count -gt 0) {
+            $sec++
+            [void]$sb.AppendLine("## $sec. 可动作性（只列已知进程）")
+            [void]$sb.AppendLine('')
+            $cols = [ordered]@{ '进程' = '进程'; '调用次数' = '调用'; '可动作性' = '可动作性' }
+            [void]$sb.AppendLine((New-MarkdownTable -Rows $adviceRows -Columns $cols))
+            [void]$sb.AppendLine('')
+            [void]$sb.AppendLine('> 只覆盖 `categories.psd1` 的 KnownPollers，不推断未知进程。动作都要回读确认（见 docs/ColorOS-权限边界.md）。')
+            [void]$sb.AppendLine('')
+        }
     }
 
     # 额外维度（-ExtraBy interface / thread / state）

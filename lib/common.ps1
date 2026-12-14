@@ -316,7 +316,11 @@ function Expand-JiumiExport {
     New-Item -ItemType Directory -Path $target -Force | Out-Null
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($resolved, $target)
+    try {
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($resolved, $target)
+    } catch {
+        throw ("解压失败：" + $resolved + "`n" + $_.Exception.Message + "`n常见原因：手机上还没写完就 adb pull 了（得到截断的包），或下载过程被中断。重新导出一次再拉。")
+    }
 
     if (Test-Path -LiteralPath (Join-Path (Join-Path $target 'raw') 'calls.csv')) { return $target }
     throw "解压后找不到 raw/calls.csv：$target"

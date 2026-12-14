@@ -21,6 +21,12 @@
 .PARAMETER ExtraBreakdown
     额外追加调用层维度小节，可多选：interface / thread / state。默认不输出。
 
+.PARAMETER RateBasis
+    频率的分母：span（记录首尾跨度，默认）或 covered（sessions.csv 的监测覆盖分钟）。换口径后与历史报告不可直接比。
+
+.PARAMETER Advise
+    追加「可动作性」小节：只对 categories.psd1 里写了 Action 的已知进程给动作，不推断未知进程。
+
 .EXAMPLE
     .\scripts\Invoke-Analyze.ps1 -Export "D:\tmp\export-20261214-2200" -Out .\out\report.md
 .EXAMPLE
@@ -34,7 +40,9 @@ param(
     [string]$Start,
     [string]$End,
     # 不能用 ValidateSet：命令行里 "state,thread" 会作为一个字符串进来，先摊平再自己校验。
-    [string[]]$ExtraBreakdown = @()
+    [string[]]$ExtraBreakdown = @(),
+    [string]$RateBasis = 'span',
+    [switch]$Advise
 )
 
 Set-StrictMode -Version 2.0
@@ -63,7 +71,9 @@ $allowedBy = @('interface', 'thread', 'state')
 foreach ($by in $extra) {
     if ($allowedBy -notcontains $by) { throw ("-ExtraBreakdown 只支持 " + ($allowedBy -join ' / ') + "，收到：$by") }
 }
-$report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra
+$basis = ("$RateBasis" -split ',')[0].Trim().ToLower()
+if (@('span', 'covered') -notcontains $basis) { throw ("-RateBasis 只支持 span / covered，收到：$RateBasis") }
+$report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra -RateBasis $basis -Advise:$Advise
 Write-Host $report
 
 if (-not $config.Settings.KeepWorkDir) {

@@ -13,12 +13,17 @@
 Set-StrictMode -Version 2.0
 
 function Get-WindowTotals {
-    <# 统计某窗口内每个来源的调用次数，并换算成次/分钟。Layer=calls 按「进程+接口+方法」；Layer=accesses 按「包名+op」。 #>
+    <#
+        统计某窗口内每个来源的次数，并换算成次/分钟。
+          Layer=calls       按「进程+接口+方法」，计 count 求和
+          Layer=accesses    按「包名+op」，计 count 求和
+          Layer=connections 按「uid+协议+地址:端口」，计 sockets 求和
+    #>
     param(
         [Parameter(Mandatory = $true)]$Export,
         [Parameter(Mandatory = $true)][string]$Start,
         [Parameter(Mandatory = $true)][string]$End,
-        [ValidateSet('calls', 'accesses')][string]$Layer = 'calls'
+        [ValidateSet('calls', 'accesses', 'connections')][string]$Layer = 'calls'
     )
 
     $startKey = Normalize-TimeKey -Value $Start
@@ -28,6 +33,8 @@ function Get-WindowTotals {
 
     if ($Layer -eq 'accesses') {
         $rows = Select-TimeWindow -Rows $Export.Accesses -Start $startKey -End $endKey
+    } elseif ($Layer -eq 'connections') {
+        $rows = Select-TimeWindow -Rows $Export.Connections -Start $startKey -End $endKey
     } else {
         $rows = Select-TimeWindow -Rows $Export.Calls -Start $startKey -End $endKey
     }
@@ -39,11 +46,20 @@ function Get-WindowTotals {
             $process = "$($row.package)"
             $interface = 'AppOps'
             $method = "$($row.op)"
+            $weight = [int]$row.count
+        } elseif ($Layer -eq 'connections') {
+            $key = "$($row.uid)|$($row.protocol)|$($row.address)|$($row.port)"
+            $process = 'uid ' + "$($row.uid)"
+            $interface = "$($row.protocol)"
+            $method = "$($row.address):$($row.port)"
+            # connections.csv 没有 count，连接数是 sockets。
+            if ($row.PSObject.Properties.Name -contains 'sockets' -and "$($row.sockets)" -ne '') { $weight = [int]$row.sockets } else { $weight = 1 }
         } else {
             $key = "$($row.process)|$($row.interface)|$($row.method)"
             $process = "$($row.process)"
             $interface = "$($row.interface)"
             $method = "$($row.method)"
+            $weight = [int]$row.count
         }
         if (-not $table.ContainsKey($key)) {
             $table[$key] = [pscustomobject]@{
@@ -53,7 +69,7 @@ function Get-WindowTotals {
                 Calls     = 0
             }
         }
-        $table[$key].Calls += [int]$row.count
+        $table[$key].Calls += $weight
     }
     return [pscustomobject]@{ Minutes = $minutes; Table = $table }
 }
@@ -71,7 +87,7 @@ function Compare-LabWindows {
         [Parameter(Mandatory = $true)][string]$BStart,
         [Parameter(Mandatory = $true)][string]$BEnd,
         [int]$Top = 20,
-        [ValidateSet('calls', 'accesses')][string]$Layer = 'calls'
+        [ValidateSet('calls', 'accesses', 'connections')][string]$Layer = 'calls'
     )
 
     $winA = Get-WindowTotals -Export $Export -Start $AStart -End $AEnd -Layer $Layer
@@ -152,7 +168,7 @@ function Format-AbReport {
     )
 
     $sb = New-Object System.Text.StringBuilder
-    $layerName = if ($Result.Layer -eq 'accesses') { '访问层（包名 × op）' } else { '调用层（进程 × 接口方法）' }
+    $layerName = if ($Result.Layer -eq 'accesses') { '访问层（包名 × op）' } elseif ($Result.Layer -eq 'connections') { '连接层（uid × 目标）' } else { '调用层（进程 × 接口方法）' }
     [void]$sb.AppendLine('# A/B 对照结果')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('- 口径：' + $layerName)
@@ -161,11 +177,15 @@ function Format-AbReport {
     $overall = if ($Result.Summary.RateA -gt 0) { [Math]::Round(100.0 * ($Result.Summary.RateB - $Result.Summary.RateA) / $Result.Summary.RateA, 1) } else { 0 }
     [void]$sb.AppendLine('- 总体变化：' + $overall + ' %')
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('| ' + $(if ($Result.Layer -eq 'accesses') { '包名' } else { '进程' }) + ' | ' + $(if ($Result.Layer -eq 'accesses') { 'op' } else { '接口方法' }) + ' | A 次/分 | B 次/分 | 变化 | 变化率 |')
+    $colA = if ($Result.Layer -eq 'accesses') { '包名' } elseif ($Result.Layer -eq 'connections') { 'uid' } else { '进程' }
+    $colB = if ($Result.Layer -eq 'accesses') { 'op' } elseif ($Result.Layer -eq 'connections') { '目标' } else { '接口方法' }
+    [void]$sb.AppendLine('| ' + $colA + ' | ' + $colB + ' | A 次/分 | B 次/分 | 变化 | 变化率 |')
     [void]$sb.AppendLine('| --- | --- | --- | --- | --- | --- |')
     foreach ($row in $Result.Rows) {
         $pct = if ($null -eq $row.ChangePct) { '新增' } else { "$($row.ChangePct) %" }
-        $what = if ($Result.Layer -eq 'accesses') { $row.Method } else { $row.Interface + '.' + $row.Method }
+        if ($Result.Layer -eq 'accesses') { $what = $row.Method }
+        elseif ($Result.Layer -eq 'connections') { $what = $row.Interface + ' ' + $row.Method }
+        else { $what = $row.Interface + '.' + $row.Method }
         [void]$sb.AppendLine('| ' + $row.Process + ' | ' + $what + ' | ' + (Format-Rate $row.RateA) + ' | ' + (Format-Rate $row.RateB) + ' | ' + (Format-Rate $row.Delta) + ' | ' + $pct + ' |')
     }
     [void]$sb.AppendLine('')

@@ -110,7 +110,7 @@ Test-Assert -Name '成对一致率' -Actual $pairs[0].MatchPct -Expected 100
 Test-Assert -Name '阈值可收紧到无结果' -Actual @(Get-PairedSources -Export $export -Config $config -MinRows 3 -MinMatchRatio 1.01).Count -Expected 0
 
 Write-Host ''
-Write-Host '── 6. A/B 对照 ───────────────────────────'
+Write-Host '── 7. A/B 对照 ───────────────────────────'
 $ab = Compare-LabWindows -Export $export -Config $config `
     -AStart '2026-12-14T10:00:00' -AEnd '2026-12-14T10:02:00' `
     -BStart '2026-12-14T10:02:00' -BEnd '2026-12-14T10:04:00' -Top 5
@@ -127,14 +127,34 @@ $abAccText = Format-AbReport -Result $abAcc -LabelA '改前' -LabelB '改后'
 Test-Assert -Name '访问层报告表头用包名' -Actual ($abAccText -like '*| 包名 | op |*') -Expected $true
 
 Write-Host ''
-Write-Host '── 7. 窗口折算 ───────────────────────────'
+Write-Host '── 6. 窗口折算 ───────────────────────────'
 $clipped = Select-ExportWindow -Export $export -Start '2026-12-14T10:00:00' -End '2026-12-14T10:02:00'
 $clippedRange = Get-ObservationRange -Export $clipped
 Test-Assert -Name '裁剪后覆盖分钟按比例' -Actual $clippedRange.CoveredMinutes -Expected 1.6
 Test-Assert -Name '裁剪后中断数按比例' -Actual $clippedRange.Interruptions -Expected 0
 
 Write-Host ''
-Write-Host '── 8. AppOps 文本解析 ────────────────────'
+Write-Host '── 8. 连接层 ─────────────────────────────'
+$abConn = Compare-LabWindows -Export $export -Config $config -Layer connections `
+    -AStart '2026-12-14T10:00:00' -AEnd '2026-12-14T10:02:00' `
+    -BStart '2026-12-14T10:02:00' -BEnd '2026-12-14T10:04:00' -Top 5
+Test-Assert -Name '连接层 A 窗口 sockets' -Actual $abConn.Summary.TotalA -Expected 2
+Test-Assert -Name '连接层 B 窗口 sockets' -Actual $abConn.Summary.TotalB -Expected 1
+Test-Assert -Name '连接层报告表头用目标' -Actual ((Format-AbReport -Result $abConn -LabelA '改前' -LabelB '改后') -like '*| uid | 目标 |*') -Expected $true
+
+Write-Host ''
+Write-Host '── 9. 报告可选小节 ───────────────────────'
+$full = New-AnalysisReport -Export $export -Config $config -Advise
+Test-Assert -Name '监测启停小节' -Actual ($full -like '*监测启停*') -Expected $true
+Test-Assert -Name '建议小节' -Actual ($full -like '*可动作性*') -Expected $true
+$noAdvise = New-AnalysisReport -Export $export -Config $config
+Test-Assert -Name '不加 -Advise 不出建议' -Actual ($noAdvise -like '*可动作性*') -Expected $false
+
+$pollCovered = @(Get-PollingCandidates -Export $export -Config $config -Basis covered)
+Test-Assert -Name '按覆盖分钟算频率' -Actual ($pollCovered[0].PerMinute) -Expected 5
+Test-Assert -Name '换口径后口径标注' -Actual ($full -like '*记录首尾跨度*') -Expected $true
+Write-Host ''
+Write-Host '── 10. AppOps 文本解析 ───────────────────'
 . (Join-Path (Join-Path $root 'lib') 'device.ps1')
 $appops = ConvertFrom-AppOpsText -Lines @(
     'FINE_LOCATION: foreground',
@@ -151,7 +171,7 @@ Test-Assert -Name 'AppOps 带数字的 op 名' -Actual $appops['READ_VO2_MAX'].M
 Test-Assert -Name 'AppOps uid 级覆盖' -Actual $appops['Uid mode/COARSE_LOCATION'].Mode -Expected 'foreground'
 
 Write-Host ''
-Write-Host '── 7. 报告渲染 ───────────────────────────'
+Write-Host '── 11. 报告渲染 ──────────────────────────'
 $report = New-AnalysisReport -Export $export -Config $config
 $hasSections = @('调用量 Top 进程', '权限访问', '稳态轮询榜', '成对取样') | Where-Object { $report -like ("*" + $_ + "*") }
 Test-Assert -Name '报告小节数' -Actual @($hasSections).Count -Expected 4

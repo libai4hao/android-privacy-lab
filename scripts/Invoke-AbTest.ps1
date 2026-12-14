@@ -21,7 +21,7 @@
     输出条数，缺省 20。
 
 .PARAMETER Layer
-    对照哪一层：calls（调用层，默认）或 accesses（访问层，按「包名 × op」）。想验证"开关生效后权限请求变少/被拒变少"就用 accesses。
+    对照哪一层：calls（调用层，默认）、accesses（访问层，按「包名 × op」）、connections（连接层，按「uid × 目标」，以 sockets 计）。
 
 .PARAMETER Out
     报告输出路径。缺省为工作目录下的「AB对照-<时间>.md」。
@@ -41,7 +41,7 @@ param(
     [string]$LabelA = 'A 窗口',
     [string]$LabelB = 'B 窗口',
     [int]$Top = 20,
-    [ValidateSet('calls', 'accesses')][string]$Layer = 'calls',
+    [string]$Layer = 'calls',
     [string]$Out
 )
 
@@ -54,6 +54,10 @@ $root = Split-Path -Parent $PSScriptRoot
 
 $config = Get-LabConfig
 $data = Import-JiumiExport -Path $Export -Config $config
+
+$allowedLayers = @('calls', 'accesses', 'connections')
+$Layer = ("$Layer" -split ',')[0].Trim().ToLower()
+if ($allowedLayers -notcontains $Layer) { throw ("-Layer 只支持 " + ($allowedLayers -join ' / ') + "，收到：$Layer") }
 
 $la = ([datetime]::Parse((Normalize-TimeKey -Value $WindowAEnd)) - [datetime]::Parse((Normalize-TimeKey -Value $WindowAStart))).TotalMinutes
 $lb = ([datetime]::Parse((Normalize-TimeKey -Value $WindowBEnd)) - [datetime]::Parse((Normalize-TimeKey -Value $WindowBStart))).TotalMinutes
