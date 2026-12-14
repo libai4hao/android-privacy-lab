@@ -47,10 +47,11 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 .\scripts\Invoke-Analyze.ps1 -Export <上一步打印的目录> -Out .\out\report.md
 .\scripts\Invoke-Analyze.ps1 -Export <同上> -Out .\out\report-today.md -Start 2026-12-14
 
-# 3. 改一个开关 → 等 15 分钟 → 再导出 → 对照（-Layer accesses 可改看访问层）
+# 3. 改一个开关 → 等 15 分钟 → 再导出 → 对照
+#    -Layer accesses 看权限访问，-Layer connections 看连接（uid × 目标）
 .\scripts\Invoke-AbTest.ps1 -Export <新导出> `
     -WindowAStart 21:45 -WindowAEnd 22:02 -LabelA "改前" `
-    -WindowBStart 22:02 -WindowBEnd 22:19 -LabelB "改后"
+    -WindowBStart 22:02 -WindowBEnd 22:19 -LabelB "改后" -Layer calls
 
 # 4. 回读确认改动真的生效（ColorOS 上这步不能省）
 .\scripts\Invoke-DeviceCheck.ps1 `

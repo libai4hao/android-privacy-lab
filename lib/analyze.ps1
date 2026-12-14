@@ -740,16 +740,28 @@ function New-AnalysisReport {
 
     # 建议段：只在明确要求时输出，且只对配置里写死了「已知可动作性」的进程开口。
     if ($Advise) {
+        # 进程名会带子进程后缀（com.tencent.mm:push、com.oplus.dmp:main），按冒号前的基名归并，
+        # 否则 KnownPollers 里写基名时会整段漏掉子进程的调用量。直接数 $Export.Calls，
+        # 不依赖 Top N 表，避免「基名合计不在前 N 行」时漏算。
+        $byBase = @{}
+        foreach ($row in $Export.Calls) {
+            $name = "$($row.process)"
+            $idx = $name.IndexOf(':')
+            if ($idx -gt 0) { $name = $name.Substring(0, $idx) }
+            if (-not $byBase.ContainsKey($name)) { $byBase[$name] = 0 }
+            $byBase[$name] = $byBase[$name] + [int]$row.count
+        }
         $adviceRows = @()
         foreach ($known in $Config.Categories.KnownPollers) {
-            $stat = $procRows | Where-Object { $_.进程 -eq $known.Process }
-            if (-not $stat) { continue }
+            $base = "$($known.Process)"
+            if (-not $byBase.ContainsKey($base)) { continue }
+            if ($byBase[$base] -le 0) { continue }
             $action = ''
             if ($known.ContainsKey('Action')) { $action = "$($known.Action)" }
             if ([string]::IsNullOrWhiteSpace($action)) { $action = '暂无已验证的动作' }
             $adviceRows += [pscustomobject]@{
-                进程   = $known.Process
-                调用   = $stat.调用
+                进程   = $base
+                调用   = (Format-Number $byBase[$base])
                 可动作性 = $action
             }
         }

@@ -149,10 +149,27 @@ Test-Assert -Name '监测启停小节' -Actual ($full -like '*监测启停*') -E
 Test-Assert -Name '建议小节' -Actual ($full -like '*可动作性*') -Expected $true
 $noAdvise = New-AnalysisReport -Export $export -Config $config
 Test-Assert -Name '不加 -Advise 不出建议' -Actual ($noAdvise -like '*可动作性*') -Expected $false
+Test-Assert -Name 'Advise 归并子进程后缀' -Actual ($full -like '*| com.tencent.mm |*') -Expected $true
 
 $pollCovered = @(Get-PollingCandidates -Export $export -Config $config -Basis covered)
 Test-Assert -Name '按覆盖分钟算频率' -Actual ($pollCovered[0].PerMinute) -Expected 5
 Test-Assert -Name '换口径后口径标注' -Actual ($full -like '*记录首尾跨度*') -Expected $true
+
+Write-Host ''
+Write-Host '── 12. 脚本层参数守卫 ─────────────────────'
+# 单值参数多给一个值时要直接报错，不能静默取第一个；且报错发生在读导出包之前。
+$analyzeScript = Join-Path (Join-Path $root 'scripts') 'Invoke-Analyze.ps1'
+$abScript = Join-Path (Join-Path $root 'scripts') 'Invoke-AbTest.ps1'
+$errBasis = ''
+try { & $analyzeScript -Export 'not-a-real-export' -RateBasis 'span,covered' -ErrorAction Stop } catch { $errBasis = "$($_.Exception.Message)" }
+Test-Assert -Name 'RateBasis 多值被拒' -Actual ($errBasis -like '*只接受一个值*') -Expected $true
+$errLayer = ''
+try { & $abScript -Export 'not-a-real-export' -WindowAStart '10:00' -WindowAEnd '10:17' -WindowBStart '10:17' -WindowBEnd '10:34' -Layer 'calls,accesses' -ErrorAction Stop } catch { $errLayer = "$($_.Exception.Message)" }
+Test-Assert -Name 'Layer 多值被拒' -Actual ($errLayer -like '*只接受一个值*') -Expected $true
+$errBad = ''
+try { & $abScript -Export 'not-a-real-export' -WindowAStart '10:00' -WindowAEnd '10:17' -WindowBStart '10:17' -WindowBEnd '10:34' -Layer 'nope' -ErrorAction Stop } catch { $errBad = "$($_.Exception.Message)" }
+Test-Assert -Name 'Layer 非法值被拒' -Actual ($errBad -like '*只支持*') -Expected $true
+Test-Assert -Name '报错早于读包' -Actual ($errBad -like '*not-a-real-export*') -Expected $false
 Write-Host ''
 Write-Host '── 10. AppOps 文本解析 ───────────────────'
 . (Join-Path (Join-Path $root 'lib') 'device.ps1')

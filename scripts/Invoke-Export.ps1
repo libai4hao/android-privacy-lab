@@ -50,11 +50,15 @@ $sizeLine = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "ls -
 if ("$sizeLine" -match 'No such file') { throw "手机上不存在：$devicePath" }
 
 # 刚导出完时文件还在增长，早拉会得到截断的 zip。等连续两次大小一致再拉（最多等 20 秒）。
+# 大小先按 `ls -l` 的文本解析；不同 ROM 的列顺序/时间格式不一样，解析不出时退回 `stat -c %s`。
 function Get-RemoteSize {
     param([string]$AdbPath, [string]$Serial, [string]$Path)
     $line = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "ls -l $Path")
     $text = "$line"
     if ($text -match '\s(\d+)\s+\d{4}-\d{2}-\d{2}') { return [long]$Matches[1] }
+    $stat = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "stat -c %s $Path")
+    $statText = "$stat".Trim()
+    if ($statText -match '^(\d+)$') { return [long]$Matches[1] }
     return -1
 }
 

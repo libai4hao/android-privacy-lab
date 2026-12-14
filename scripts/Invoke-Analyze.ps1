@@ -55,6 +55,12 @@ $root = Split-Path -Parent $PSScriptRoot
 $config = Get-LabConfig
 if ($TopN -le 0) { $TopN = [int]$config.Settings.TopN }
 
+# 单值参数先校验再读包：写错时不该先解压十几秒。
+$basisParts = @("$RateBasis" -split ',' | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ -ne '' })
+if ($basisParts.Count -gt 1) { throw ("-RateBasis 只接受一个值，收到：$RateBasis") }
+$basis = $basisParts[0]
+if (@('span', 'covered') -notcontains $basis) { throw ("-RateBasis 只支持 span / covered，收到：$RateBasis") }
+
 $data = Import-JiumiExport -Path $Export -Config $config
 if ($Start -or $End) {
     $data = Select-ExportWindow -Export $data -Start $Start -End $End
@@ -71,8 +77,6 @@ $allowedBy = @('interface', 'thread', 'state')
 foreach ($by in $extra) {
     if ($allowedBy -notcontains $by) { throw ("-ExtraBreakdown 只支持 " + ($allowedBy -join ' / ') + "，收到：$by") }
 }
-$basis = ("$RateBasis" -split ',')[0].Trim().ToLower()
-if (@('span', 'covered') -notcontains $basis) { throw ("-RateBasis 只支持 span / covered，收到：$RateBasis") }
 $report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra -RateBasis $basis -Advise:$Advise
 Write-Host $report
 

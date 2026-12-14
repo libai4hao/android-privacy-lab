@@ -53,11 +53,15 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path (Join-Path $root 'lib') 'abtest.ps1')
 
 $config = Get-LabConfig
-$data = Import-JiumiExport -Path $Export -Config $config
 
+# 校验放在读导出包之前：参数写错时不该先花十几秒解压。
 $allowedLayers = @('calls', 'accesses', 'connections')
-$Layer = ("$Layer" -split ',')[0].Trim().ToLower()
+$layerParts = @("$Layer" -split ',' | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ -ne '' })
+if ($layerParts.Count -gt 1) { throw ("-Layer 只接受一个值，收到：$Layer") }
+$Layer = $layerParts[0]
 if ($allowedLayers -notcontains $Layer) { throw ("-Layer 只支持 " + ($allowedLayers -join ' / ') + "，收到：$Layer") }
+
+$data = Import-JiumiExport -Path $Export -Config $config
 
 $la = ([datetime]::Parse((Normalize-TimeKey -Value $WindowAEnd)) - [datetime]::Parse((Normalize-TimeKey -Value $WindowAStart))).TotalMinutes
 $lb = ([datetime]::Parse((Normalize-TimeKey -Value $WindowBEnd)) - [datetime]::Parse((Normalize-TimeKey -Value $WindowBStart))).TotalMinutes
