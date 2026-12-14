@@ -20,6 +20,9 @@
 .PARAMETER Top
     输出条数，缺省 20。
 
+.PARAMETER Layer
+    对照哪一层：calls（调用层，默认）或 accesses（访问层，按「包名 × op」）。想验证"开关生效后权限请求变少/被拒变少"就用 accesses。
+
 .PARAMETER Out
     报告输出路径。缺省为工作目录下的「AB对照-<时间>.md」。
 
@@ -38,6 +41,7 @@ param(
     [string]$LabelA = 'A 窗口',
     [string]$LabelB = 'B 窗口',
     [int]$Top = 20,
+    [ValidateSet('calls', 'accesses')][string]$Layer = 'calls',
     [string]$Out
 )
 
@@ -60,7 +64,7 @@ if ($la -lt $minMinutes -or $lb -lt $minMinutes) {
 
 $result = Compare-LabWindows -Export $data -Config $config `
     -AStart $WindowAStart -AEnd $WindowAEnd `
-    -BStart $WindowBStart -BEnd $WindowBEnd -Top $Top
+    -BStart $WindowBStart -BEnd $WindowBEnd -Top $Top -Layer $Layer
 
 if (-not $Out) {
     $work = Get-WorkDirectory -Config $config

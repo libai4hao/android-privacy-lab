@@ -47,7 +47,7 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 .\scripts\Invoke-Analyze.ps1 -Export <上一步打印的目录> -Out .\out\report.md
 .\scripts\Invoke-Analyze.ps1 -Export <同上> -Out .\out\report-today.md -Start 2026-12-14
 
-# 3. 改一个开关 → 等 15 分钟 → 再导出 → 对照
+# 3. 改一个开关 → 等 15 分钟 → 再导出 → 对照（-Layer accesses 可改看访问层）
 .\scripts\Invoke-AbTest.ps1 -Export <新导出> `
     -WindowAStart 21:45 -WindowAEnd 22:02 -LabelA "改前" `
     -WindowBStart 22:02 -WindowBEnd 22:19 -LabelB "改后"
@@ -62,7 +62,7 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 
 ## 分析输出长什么样
 
-`Invoke-Analyze.ps1` 最多生成八个小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、重点关注接口、已知行为特征。后几节在数据不支持时不出（小节编号跟着实际输出走，不会跳号）。
+`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、重点关注接口、已知行为特征。加 `-ExtraBreakdown interface,thread,state` 可再追加调用层维度小节。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度与 `sessions.csv` 的监测覆盖分钟数。
 
 两条判读规矩写在报告里，也写在 [方法论](docs/方法论.md)：
 

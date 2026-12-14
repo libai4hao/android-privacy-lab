@@ -214,9 +214,15 @@ function Select-ExportWindow {
         Accesses    = $accesses
         Calls       = $calls
         Connections = $connections
+        Dns         = @(Select-TimeWindow -Rows $Export.Dns -Start $Start -End $End)
+        ProcessStarts = @(Select-TimeWindow -Rows $Export.ProcessStarts -Start $Start -End $End)
+        Sessions    = $Export.Sessions
+        MonitorEvents = @(Select-TimeWindow -Rows $Export.MonitorEvents -Start $Start -End $End)
         Timeline    = $Export.Timeline
         FirstTime   = $first
         LastTime    = $last
+        WindowStart = if ($Start) { Normalize-TimeKey -Value $Start } else { $null }
+        WindowEnd   = if ($End) { Normalize-TimeKey -Value $End } else { $null }
     }
 }
 
@@ -320,6 +326,10 @@ function Import-JiumiExport {
     $calls = @()
     $connections = @()
     $timeline = @()
+    $dns = @()
+    $processStarts = @()
+    $sessions = @()
+    $monitorEvents = @()
 
     $accessesPath = Join-Path $raw 'accesses.csv'
     if (Test-Path -LiteralPath $accessesPath) { $accesses = @(Import-Csv -LiteralPath $accessesPath -Encoding UTF8) }
@@ -327,8 +337,16 @@ function Import-JiumiExport {
     if (Test-Path -LiteralPath $callsPath) { $calls = @(Import-Csv -LiteralPath $callsPath -Encoding UTF8) }
     $connPath = Join-Path $raw 'connections.csv'
     if (Test-Path -LiteralPath $connPath) { $connections = @(Import-Csv -LiteralPath $connPath -Encoding UTF8) }
+    $dnsPath = Join-Path $raw 'dns.csv'
+    if (Test-Path -LiteralPath $dnsPath) { $dns = @(Import-Csv -LiteralPath $dnsPath -Encoding UTF8) }
+    $startsPath = Join-Path $raw 'process_starts.csv'
+    if (Test-Path -LiteralPath $startsPath) { $processStarts = @(Import-Csv -LiteralPath $startsPath -Encoding UTF8) }
+    $eventsPath = Join-Path $raw 'monitor_events.csv'
+    if (Test-Path -LiteralPath $eventsPath) { $monitorEvents = @(Import-Csv -LiteralPath $eventsPath -Encoding UTF8) }
     $timelinePath = Join-Path $dir 'timeline.csv'
     if (Test-Path -LiteralPath $timelinePath) { $timeline = @(Import-Csv -LiteralPath $timelinePath -Encoding UTF8) }
+    $sessionsPath = Join-Path $dir 'sessions.csv'
+    if (Test-Path -LiteralPath $sessionsPath) { $sessions = @(Import-Csv -LiteralPath $sessionsPath -Encoding UTF8) }
 
     $first = $null
     $last = $null
@@ -346,6 +364,10 @@ function Import-JiumiExport {
         Accesses    = $accesses
         Calls       = $calls
         Connections = $connections
+        Dns         = $dns
+        ProcessStarts = $processStarts
+        Sessions    = $sessions
+        MonitorEvents = $monitorEvents
         Timeline    = $timeline
         FirstTime   = $first
         LastTime    = $last

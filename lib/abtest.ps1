@@ -13,11 +13,12 @@
 Set-StrictMode -Version 2.0
 
 function Get-WindowTotals {
-    <# 统计某窗口内每个「进程 + 方法」的调用次数，并换算成次/分钟。 #>
+    <# 统计某窗口内每个来源的调用次数，并换算成次/分钟。Layer=calls 按「进程+接口+方法」；Layer=accesses 按「包名+op」。 #>
     param(
         [Parameter(Mandatory = $true)]$Export,
         [Parameter(Mandatory = $true)][string]$Start,
-        [Parameter(Mandatory = $true)][string]$End
+        [Parameter(Mandatory = $true)][string]$End,
+        [ValidateSet('calls', 'accesses')][string]$Layer = 'calls'
     )
 
     $startKey = Normalize-TimeKey -Value $Start
@@ -25,15 +26,30 @@ function Get-WindowTotals {
     $minutes = ([datetime]::Parse($endKey) - [datetime]::Parse($startKey)).TotalMinutes
     if ($minutes -le 0) { throw "窗口长度无效：$Start → $End" }
 
-    $rows = Select-TimeWindow -Rows $Export.Calls -Start $startKey -End $endKey
+    if ($Layer -eq 'accesses') {
+        $rows = Select-TimeWindow -Rows $Export.Accesses -Start $startKey -End $endKey
+    } else {
+        $rows = Select-TimeWindow -Rows $Export.Calls -Start $startKey -End $endKey
+    }
+
     $table = @{}
     foreach ($row in $rows) {
-        $key = "$($row.process)|$($row.interface)|$($row.method)"
+        if ($Layer -eq 'accesses') {
+            $key = "$($row.package)|$($row.op)"
+            $process = "$($row.package)"
+            $interface = 'AppOps'
+            $method = "$($row.op)"
+        } else {
+            $key = "$($row.process)|$($row.interface)|$($row.method)"
+            $process = "$($row.process)"
+            $interface = "$($row.interface)"
+            $method = "$($row.method)"
+        }
         if (-not $table.ContainsKey($key)) {
             $table[$key] = [pscustomobject]@{
-                Process   = "$($row.process)"
-                Interface = "$($row.interface)"
-                Method    = "$($row.method)"
+                Process   = $process
+                Interface = $interface
+                Method    = $method
                 Calls     = 0
             }
         }
@@ -54,11 +70,12 @@ function Compare-LabWindows {
         [Parameter(Mandatory = $true)][string]$AEnd,
         [Parameter(Mandatory = $true)][string]$BStart,
         [Parameter(Mandatory = $true)][string]$BEnd,
-        [int]$Top = 20
+        [int]$Top = 20,
+        [ValidateSet('calls', 'accesses')][string]$Layer = 'calls'
     )
 
-    $winA = Get-WindowTotals -Export $Export -Start $AStart -End $AEnd
-    $winB = Get-WindowTotals -Export $Export -Start $BStart -End $BEnd
+    $winA = Get-WindowTotals -Export $Export -Start $AStart -End $AEnd -Layer $Layer
+    $winB = Get-WindowTotals -Export $Export -Start $BStart -End $BEnd -Layer $Layer
 
     $keys = @{}
     foreach ($key in $winA.Table.Keys) { $keys[$key] = $true }
@@ -120,6 +137,7 @@ function Compare-LabWindows {
 
     return [pscustomobject]@{
         Summary = $summary
+        Layer   = $Layer
         Rows    = @($rows | Sort-Object -Property @{ Expression = 'Weight'; Descending = $true }, @{ Expression = 'Process'; Descending = $false }, @{ Expression = 'Interface'; Descending = $false }, @{ Expression = 'Method'; Descending = $false } | Select-Object -First $Top)
     }
 }
@@ -134,8 +152,10 @@ function Format-AbReport {
     )
 
     $sb = New-Object System.Text.StringBuilder
+    $layerName = if ($Result.Layer -eq 'accesses') { '访问层（包名 × op）' } else { '调用层（进程 × 接口方法）' }
     [void]$sb.AppendLine('# A/B 对照结果')
     [void]$sb.AppendLine('')
+    [void]$sb.AppendLine('- 口径：' + $layerName)
     [void]$sb.AppendLine('- 窗口 A（' + $LabelA + '）：' + $Result.Summary.MinutesA + ' 分钟，合计 ' + (Format-Number $Result.Summary.TotalA) + ' 次，' + (Format-Rate $Result.Summary.RateA) + ' 次/分')
     [void]$sb.AppendLine('- 窗口 B（' + $LabelB + '）：' + $Result.Summary.MinutesB + ' 分钟，合计 ' + (Format-Number $Result.Summary.TotalB) + ' 次，' + (Format-Rate $Result.Summary.RateB) + ' 次/分')
     $overall = if ($Result.Summary.RateA -gt 0) { [Math]::Round(100.0 * ($Result.Summary.RateB - $Result.Summary.RateA) / $Result.Summary.RateA, 1) } else { 0 }

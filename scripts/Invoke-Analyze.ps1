@@ -18,6 +18,9 @@
 .PARAMETER Start / End
     只统计该时间窗内的记录（左闭右开）。可只给一个；写法同 Invoke-AbTest（完整 ISO、日期+时分、只给时分）。
 
+.PARAMETER ExtraBreakdown
+    额外追加调用层维度小节，可多选：interface / thread / state。默认不输出。
+
 .EXAMPLE
     .\scripts\Invoke-Analyze.ps1 -Export "D:\tmp\export-20261214-2200" -Out .\out\report.md
 .EXAMPLE
@@ -29,7 +32,8 @@ param(
     [string]$Out,
     [int]$TopN = 0,
     [string]$Start,
-    [string]$End
+    [string]$End,
+    [ValidateSet('interface', 'thread', 'state')][string[]]$ExtraBreakdown = @()
 )
 
 Set-StrictMode -Version 2.0
@@ -53,7 +57,8 @@ if (-not $Out) {
     $Out = Join-Path $work ('分析报告-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.md')
 }
 
-$report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN
+$extra = @(Expand-ListArg -Value $ExtraBreakdown)
+$report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra
 Write-Host $report
 
 if (-not $config.Settings.KeepWorkDir) {

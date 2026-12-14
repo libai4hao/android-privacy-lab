@@ -65,6 +65,7 @@ Test-Assert -Name '调用次数合计' -Actual $totalCalls -Expected 65
 
 $range = Get-ObservationRange -Export $export
 Test-Assert -Name '窗口分钟数' -Actual ([Math]::Round($range.Minutes, 1)) -Expected 4.5
+Test-Assert -Name '监测覆盖分钟数' -Actual $range.CoveredMinutes -Expected 4
 
 Write-Host ''
 Write-Host '── 4. 归属统计 ───────────────────────────'
@@ -89,7 +90,17 @@ Test-Assert -Name '微信被拒次数' -Actual $mmRow.Refused -Expected 7
 Test-Assert -Name '微信主要类别' -Actual $mmRow.TopCategory -Expected '使用记录'
 
 Write-Host ''
-Write-Host '── 5. 轮询与配对 ─────────────────────────'
+Write-Host '── 5. 域名与拉起 ─────────────────────────'
+$dns = @(Get-DnsBreakdown -Export $export -Config $config)
+Test-Assert -Name '域名条数' -Actual $dns.Count -Expected 3
+Test-Assert -Name '域名榜首' -Actual $dns[0].Domain -Expected 'connectivitycheck.gstatic.com'
+Test-Assert -Name '域名归属包名' -Actual (($dns | Where-Object { $_.Domain -eq 'rmonitor.qq.com' }).Package) -Expected 'com.tencent.mm'
+$starts = @(Get-ProcessStartBreakdown -Export $export)
+Test-Assert -Name '拉起榜首' -Actual $starts[0].Process -Expected 'com.tencent.mm:push'
+Test-Assert -Name '拉起次数' -Actual $starts[0].Starts -Expected 2
+
+Write-Host ''
+Write-Host '── 6. 轮询与配对 ─────────────────────────'
 $polling = Get-PollingCandidates -Export $export -Config $config
 Test-Assert -Name '轮询来源数' -Actual $polling.Count -Expected 4
 
@@ -106,6 +117,12 @@ $ab = Compare-LabWindows -Export $export -Config $config `
 Test-Assert -Name 'A 窗口分钟数' -Actual $ab.Summary.MinutesA -Expected 2
 Test-Assert -Name 'A 窗口总数' -Actual $ab.Summary.TotalA -Expected 26
 Test-Assert -Name 'B 窗口总数' -Actual $ab.Summary.TotalB -Expected 26
+
+$abAcc = Compare-LabWindows -Export $export -Config $config -Layer accesses `
+    -AStart '2026-12-14T10:00:00' -AEnd '2026-12-14T10:02:00' `
+    -BStart '2026-12-14T10:02:00' -BEnd '2026-12-14T10:04:00' -Top 5
+Test-Assert -Name '访问层 A 窗口总数' -Actual $abAcc.Summary.TotalA -Expected 2
+Test-Assert -Name '访问层 B 窗口总数' -Actual $abAcc.Summary.TotalB -Expected 8
 
 Write-Host ''
 Write-Host '── 7. 报告渲染 ───────────────────────────'

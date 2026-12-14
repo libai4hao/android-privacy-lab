@@ -9,7 +9,10 @@
 Set-StrictMode -Version 2.0
 
 function Get-ObservationRange {
-    <# 时间窗与监测时长：用三口径记录的首尾时间算，不做采样率校正。 #>
+    <#
+        时间窗与监测时长。Minutes 是记录首尾的跨度（当前口径）；
+        CoveredMinutes 来自 sessions.csv 的 covered_minutes，遇到监测中断会比跨度小，那个才是真实监测时长。
+    #>
     param([Parameter(Mandatory = $true)]$Export)
 
     $first = $Export.FirstTime
@@ -18,11 +21,127 @@ function Get-ObservationRange {
     if ($first -and $last) {
         $minutes = ([datetime]::Parse($last) - [datetime]::Parse($first)).TotalMinutes
     }
-    return [pscustomobject]@{
-        FirstTime = $first
-        LastTime  = $last
-        Minutes   = [double]$minutes
+
+    $covered = 0
+    $interruptions = 0
+    $sessionCount = 0
+
+    # 裁过窗口时按会话与窗口的重叠算覆盖，不能直接拿整表的 covered_minutes 相加（那是全包口径）。
+    $winStart = $null
+    $winEnd = $null
+    if ($Export.PSObject.Properties.Name -contains 'WindowStart' -and $Export.WindowStart) { $winStart = [datetime]::Parse($Export.WindowStart) }
+    if ($Export.PSObject.Properties.Name -contains 'WindowEnd' -and $Export.WindowEnd) { $winEnd = [datetime]::Parse($Export.WindowEnd) }
+
+    foreach ($row in @($Export.Sessions)) {
+        $sessionCount++
+        $rowCovered = 0
+        if ($row.PSObject.Properties.Name -contains 'covered_minutes' -and "$($row.covered_minutes)" -ne '') { $rowCovered = [double]$row.covered_minutes }
+        if ($winStart -or $winEnd) {
+            # 有窗口就按重叠比例折算。会话的 end 为空表示还在进行中，用最后一条记录的时间兜底。
+            $sStart = $null
+            $sEnd = $null
+            if ("$($row.start)") { $sStart = [datetime]::Parse("$($row.start)") }
+            if ("$($row.end)") { $sEnd = [datetime]::Parse("$($row.end)") }
+            if (-not $sStart) { if ($winStart) { $sStart = $winStart } elseif ($first) { $sStart = [datetime]::Parse($first) } }
+            if (-not $sEnd) { if ($winEnd) { $sEnd = $winEnd } elseif ($last) { $sEnd = [datetime]::Parse($last) } }
+            if ($sStart -and $sEnd) {
+                $from = if ($winStart -and $sStart -lt $winStart) { $winStart } else { $sStart }
+                $to = if ($winEnd -and $sEnd -gt $winEnd) { $winEnd } else { $sEnd }
+                $overlap = ($to - $from).TotalMinutes
+                $span = ($sEnd - $sStart).TotalMinutes
+                if ($overlap -gt 0 -and $span -gt 0) { $covered += [Math]::Round($rowCovered * $overlap / $span, 1) }
+            }
+        } else {
+            $covered += $rowCovered
+        }
+        if ($row.PSObject.Properties.Name -contains 'interruptions' -and "$($row.interruptions)" -ne '') { $interruptions += [int]$row.interruptions }
     }
+
+    return [pscustomobject]@{
+        FirstTime       = $first
+        LastTime        = $last
+        Minutes         = [double]$minutes
+        CoveredMinutes  = [double]$covered
+        SessionCount    = $sessionCount
+        Interruptions   = $interruptions
+    }
+}
+
+function Get-DnsBreakdown {
+    <# dns.csv 按域名聚合（lookups 求和），并把 uid 翻成包名。 #>
+    param(
+        [Parameter(Mandatory = $true)]$Export,
+        [Parameter(Mandatory = $true)]$Config,
+        [int]$Top = 15
+    )
+
+    if (@($Export.Dns).Count -eq 0) { return @() }
+
+    $pkgByUid = @{}
+    foreach ($row in @($Export.Accesses)) {
+        $uid = "$($row.uid)"
+        if (-not $pkgByUid.ContainsKey($uid) -and -not [string]::IsNullOrWhiteSpace("$($row.package)")) { $pkgByUid[$uid] = "$($row.package)" }
+    }
+
+    $buckets = @{}
+    foreach ($row in @($Export.Dns)) {
+        $domain = "$($row.domain)"
+        if ([string]::IsNullOrWhiteSpace($domain)) { continue }
+        $uid = "$($row.uid)"
+        $key = $domain + '|' + $uid
+        if (-not $buckets.ContainsKey($key)) {
+            $buckets[$key] = [pscustomobject]@{
+                Domain  = $domain
+                Package = if ($pkgByUid.ContainsKey($uid)) { $pkgByUid[$uid] } else { "uid $uid" }
+                Lookups = 0
+                Rows    = 0
+            }
+        }
+        $b = $buckets[$key]
+        $b.Rows += 1
+        if ($row.PSObject.Properties.Name -contains 'lookups') { $b.Lookups += [int]$row.lookups } else { $b.Lookups += 1 }
+    }
+    return @($buckets.Values | Sort-Object -Property @{ Expression = 'Lookups'; Descending = $true }, @{ Expression = 'Domain'; Descending = $false } | Select-Object -First $Top)
+}
+
+function Get-ProcessStartBreakdown {
+    <# process_starts.csv 按进程聚合拉起次数，并给出最主要的原因。 #>
+    param(
+        [Parameter(Mandatory = $true)]$Export,
+        [int]$Top = 15
+    )
+
+    if (@($Export.ProcessStarts).Count -eq 0) { return @() }
+
+    $buckets = @{}
+    foreach ($row in @($Export.ProcessStarts)) {
+        $proc = "$($row.process)"
+        if ([string]::IsNullOrWhiteSpace($proc)) { continue }
+        if (-not $buckets.ContainsKey($proc)) {
+            $buckets[$proc] = [pscustomobject]@{ Process = $proc; Starts = 0; Reasons = @{} }
+        }
+        $b = $buckets[$proc]
+        $b.Starts += 1
+        $reason = ("$($row.reason)" -split ',')[0].Trim()
+        if (-not $b.Reasons.ContainsKey($reason)) { $b.Reasons[$reason] = 0 }
+        $b.Reasons[$reason] = $b.Reasons[$reason] + 1
+    }
+
+    $result = @()
+    foreach ($b in $buckets.Values) {
+        $topReason = ''
+        $topCount = -1
+        foreach ($reason in $b.Reasons.Keys) {
+            if ($b.Reasons[$reason] -gt $topCount) { $topCount = $b.Reasons[$reason]; $topReason = $reason }
+        }
+        $result += [pscustomobject]@{
+            Process    = $b.Process
+            Starts     = $b.Starts
+            TopReason  = $topReason
+            TopReasonCount = $topCount
+        }
+    }
+    return @($result | Sort-Object -Property @{ Expression = 'Starts'; Descending = $true }, @{ Expression = 'Process'; Descending = $false } | Select-Object -First $Top)
 }
 
 function Get-CallBreakdown {
@@ -317,7 +436,8 @@ function New-AnalysisReport {
         [string]$OutFile,
         [int]$TopN = 15,
         [int]$PairMinRows = 20,
-        [double]$PairMinRatio = 0.9
+        [double]$PairMinRatio = 0.9,
+        [string[]]$ExtraBy = @()
     )
 
     $range = Get-ObservationRange -Export $Export
@@ -339,6 +459,9 @@ function New-AnalysisReport {
     [void]$sb.AppendLine('数据来源：揪咪（Jiumi）导出包 `' + $Export.Directory + '`')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('- 时间范围：`' + $range.FirstTime + '` → `' + $range.LastTime + '`（共 ' + ('{0:N1}' -f $range.Minutes) + ' 分钟）')
+    if ($range.SessionCount -gt 0 -and $range.CoveredMinutes -gt 0) {
+        [void]$sb.AppendLine('- 监测覆盖：' + ('{0:N1}' -f $range.CoveredMinutes) + ' 分钟 / ' + $range.SessionCount + ' 个会话 / ' + $range.Interruptions + ' 次中断（sessions.csv）。频率一律按上面的记录跨度算，不是按覆盖分钟数。')
+    }
     [void]$sb.AppendLine('- 记录规模：调用 ' + (Format-Number $totalCalls) + ' 次 / ' + (Format-Number $Export.Calls.Count) + ' 行；权限访问 ' + (Format-Number $totalAccess) + ' 次 / ' + (Format-Number $Export.Accesses.Count) + ' 行；网络连接 ' + (Format-Number $totalConn) + ' 个（sockets 求和） / ' + (Format-Number $Export.Connections.Count) + ' 行')
     [void]$sb.AppendLine('')
 
@@ -469,7 +592,49 @@ function New-AnalysisReport {
         [void]$sb.AppendLine('')
     }
 
-    # 6. 重点关注方法
+    # 7. 域名查询
+    $dnsRows = @(Get-DnsBreakdown -Export $Export -Config $Config -Top $TopN)
+    if ($dnsRows.Count -gt 0) {
+        $sec++
+        [void]$sb.AppendLine("## $sec. 域名查询（raw/dns.csv）")
+        [void]$sb.AppendLine('')
+        $dnsTable = @()
+        foreach ($item in $dnsRows) {
+            $dnsTable += [pscustomobject]@{
+                域名   = $item.Domain
+                应用   = $item.Package
+                查询次数 = (Format-Number $item.Lookups)
+            }
+        }
+        $cols = [ordered]@{ '域名' = '域名'; '应用' = '应用'; '查询次数' = '查询次数' }
+        [void]$sb.AppendLine((New-MarkdownTable -Rows $dnsTable -Columns $cols))
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('> 来自本地转发器看到的查询，私有 DNS / DoH 会绕过它——这里为空不代表没联网。')
+        [void]$sb.AppendLine('')
+    }
+
+    # 8. 进程拉起
+    $startRows = @(Get-ProcessStartBreakdown -Export $Export -Top $TopN)
+    if ($startRows.Count -gt 0) {
+        $sec++
+        [void]$sb.AppendLine("## $sec. 进程拉起（raw/process_starts.csv）")
+        [void]$sb.AppendLine('')
+        $startTable = @()
+        foreach ($item in $startRows) {
+            $startTable += [pscustomobject]@{
+                进程   = $item.Process
+                拉起次数 = (Format-Number $item.Starts)
+                主要原因 = ($item.TopReason + '（' + (Format-Number $item.TopReasonCount) + '）')
+            }
+        }
+        $cols = [ordered]@{ '进程' = '进程'; '拉起次数' = '拉起次数'; '主要原因' = '主要原因' }
+        [void]$sb.AppendLine((New-MarkdownTable -Rows $startTable -Columns $cols))
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('> 拉起原因是系统给的（broadcast / content provider / started-service 等），不是应用自述。冷启动次数多的应用，改后台策略的收益最大。')
+        [void]$sb.AppendLine('')
+    }
+
+    # 9. 重点关注方法
     $sec++
     [void]$sb.AppendLine("## $sec. 重点关注接口")
     [void]$sb.AppendLine('')
@@ -518,6 +683,27 @@ function New-AnalysisReport {
         [void]$sb.AppendLine("## $sec. 已知行为特征")
         [void]$sb.AppendLine('')
         foreach ($hit in $hits) { [void]$sb.AppendLine('- **' + $hit.进程 + '**：' + $hit.说明) }
+        [void]$sb.AppendLine('')
+    }
+
+    # 额外维度（-ExtraBy interface / thread / state）
+    foreach ($by in @($ExtraBy)) {
+        if ([string]::IsNullOrWhiteSpace($by)) { continue }
+        $extraRows = @()
+        foreach ($item in (Get-CallBreakdown -Export $Export -By $by -Config $Config -Top $TopN)) {
+            $extraRows += [pscustomobject]@{
+                键值   = $item.Label
+                调用   = (Format-Number $item.Calls)
+                占比   = "$(Format-Rate $item.Share) %"
+                行数   = $item.Rows
+            }
+        }
+        if ($extraRows.Count -eq 0) { continue }
+        $sec++
+        [void]$sb.AppendLine("## $sec. 调用维度：$by")
+        [void]$sb.AppendLine('')
+        $cols = [ordered]@{ $by = '键值'; '调用次数' = '调用'; '占比' = '占比'; '行数' = '行数' }
+        [void]$sb.AppendLine((New-MarkdownTable -Rows $extraRows -Columns $cols))
         [void]$sb.AppendLine('')
     }
 
