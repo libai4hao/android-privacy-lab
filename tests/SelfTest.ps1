@@ -197,6 +197,9 @@ $goodZip = Join-Path $zipDir 'good.zip'
 Compress-Archive -Path (Join-Path (Join-Path (Join-Path $root 'samples') 'mini-export') '*') -DestinationPath $goodZip -Force
 $goodDir = Expand-JiumiExport -Path $goodZip -Config $config
 Test-Assert -Name '正常包解压成功' -Actual (Test-Path -LiteralPath (Join-Path (Join-Path $goodDir 'raw') 'calls.csv')) -Expected $true
+$errWait = ''
+try { & (Join-Path (Join-Path $root 'scripts') 'Invoke-Export.ps1') -WaitSeconds 1 -ErrorAction Stop } catch { $errWait = "$($_.Exception.Message)" }
+Test-Assert -Name 'WaitSeconds 低于 2 被拒' -Actual ($errWait -like '*至少 2*') -Expected $true
 Remove-Item -LiteralPath $zipDir -Recurse -Force -ErrorAction SilentlyContinue
 if ($goodDir -and (Test-Path -LiteralPath $goodDir)) { Remove-Item -LiteralPath $goodDir -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host ''

@@ -12,6 +12,9 @@
 .PARAMETER Keep
     保留拉到本地的 zip（默认解压完就删掉，只留解压目录）。
 
+.PARAMETER WaitSeconds
+    拉取前最多等文件写完多少秒，缺省 20。7 天全量包更大，可以调高；等不到会告警但仍继续拉。
+
 .EXAMPLE
     .\scripts\Invoke-Export.ps1
 .EXAMPLE
@@ -20,11 +23,14 @@
 [CmdletBinding()]
 param(
     [string]$Name,
-    [switch]$Keep
+    [switch]$Keep,
+    [int]$WaitSeconds = 20
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+
+if ($WaitSeconds -lt 2) { throw '-WaitSeconds 至少 2（脚本每 2 秒读一次远端大小）。' }
 
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path (Join-Path $root 'lib') 'common.ps1')
@@ -62,16 +68,18 @@ function Get-RemoteSize {
     return -1
 }
 
+# 至少要读两次才能比出「没在长」，所以下限是 2 次。
+$attempts = [Math]::Max(2, [int][Math]::Ceiling($WaitSeconds / 2.0))
 $prev = -2
 $stable = $false
-for ($i = 0; $i -lt 10; $i++) {
+for ($i = 0; $i -lt $attempts; $i++) {
     $now = Get-RemoteSize -AdbPath $adb -Serial $serial -Path $devicePath
     if ($now -gt 0 -and $now -eq $prev) { $stable = $true; break }
     $prev = $now
     Start-Sleep -Seconds 2
 }
 if (-not $stable) {
-    Write-Warning ("等不到文件大小稳定（最后读到 " + $prev + " 字节），仍继续拉取；如果解压报错说明包被截断了。")
+    Write-Warning ("等了 " + $WaitSeconds + " 秒仍未稳定（最后读到 " + $prev + " 字节），仍继续拉取；可以加大 -WaitSeconds 重试。")
 } else {
     Write-LabNote ("文件大小已稳定：" + $prev + " 字节")
 }
