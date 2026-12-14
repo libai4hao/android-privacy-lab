@@ -23,7 +23,7 @@ function Get-ObservationRange {
     }
 
     $covered = 0
-    $interruptions = 0
+    $interruptions = 0.0
     $sessionCount = 0
 
     # 裁过窗口时按会话与窗口的重叠算覆盖，不能直接拿整表的 covered_minutes 相加（那是全包口径）。
@@ -32,10 +32,14 @@ function Get-ObservationRange {
     if ($Export.PSObject.Properties.Name -contains 'WindowStart' -and $Export.WindowStart) { $winStart = [datetime]::Parse($Export.WindowStart) }
     if ($Export.PSObject.Properties.Name -contains 'WindowEnd' -and $Export.WindowEnd) { $winEnd = [datetime]::Parse($Export.WindowEnd) }
 
-    foreach ($row in @($Export.Sessions)) {
-        $sessionCount++
+    $sessionRows = @()
+    if ($Export.PSObject.Properties.Name -contains 'Sessions') { $sessionRows = @($Export.Sessions) }
+    foreach ($row in $sessionRows) {
         $rowCovered = 0
         if ($row.PSObject.Properties.Name -contains 'covered_minutes' -and "$($row.covered_minutes)" -ne '') { $rowCovered = [double]$row.covered_minutes }
+        $rowInter = 0
+        if ($row.PSObject.Properties.Name -contains 'interruptions' -and "$($row.interruptions)" -ne '') { $rowInter = [int]$row.interruptions }
+
         if ($winStart -or $winEnd) {
             # 有窗口就按重叠比例折算。会话的 end 为空表示还在进行中，用最后一条记录的时间兜底。
             $sStart = $null
@@ -49,12 +53,17 @@ function Get-ObservationRange {
                 $to = if ($winEnd -and $sEnd -gt $winEnd) { $winEnd } else { $sEnd }
                 $overlap = ($to - $from).TotalMinutes
                 $span = ($sEnd - $sStart).TotalMinutes
-                if ($overlap -gt 0 -and $span -gt 0) { $covered += [Math]::Round($rowCovered * $overlap / $span, 1) }
+                if ($overlap -gt 0 -and $span -gt 0) {
+                    $sessionCount++
+                    $covered += [Math]::Round($rowCovered * $overlap / $span, 1)
+                    $interruptions += $rowInter * $overlap / $span
+                }
             }
         } else {
+            $sessionCount++
             $covered += $rowCovered
+            $interruptions += $rowInter
         }
-        if ($row.PSObject.Properties.Name -contains 'interruptions' -and "$($row.interruptions)" -ne '') { $interruptions += [int]$row.interruptions }
     }
 
     return [pscustomobject]@{
@@ -63,7 +72,7 @@ function Get-ObservationRange {
         Minutes         = [double]$minutes
         CoveredMinutes  = [double]$covered
         SessionCount    = $sessionCount
-        Interruptions   = $interruptions
+        Interruptions   = [int][Math]::Round($interruptions, 0)
     }
 }
 
@@ -75,7 +84,7 @@ function Get-DnsBreakdown {
         [int]$Top = 15
     )
 
-    if (@($Export.Dns).Count -eq 0) { return @() }
+    if ($Export.PSObject.Properties.Name -notcontains 'Dns' -or @($Export.Dns).Count -eq 0) { return @() }
 
     $pkgByUid = @{}
     foreach ($row in @($Export.Accesses)) {
@@ -111,7 +120,7 @@ function Get-ProcessStartBreakdown {
         [int]$Top = 15
     )
 
-    if (@($Export.ProcessStarts).Count -eq 0) { return @() }
+    if ($Export.PSObject.Properties.Name -notcontains 'ProcessStarts' -or @($Export.ProcessStarts).Count -eq 0) { return @() }
 
     $buckets = @{}
     foreach ($row in @($Export.ProcessStarts)) {

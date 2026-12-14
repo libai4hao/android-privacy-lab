@@ -161,11 +161,12 @@ function Format-AbReport {
     $overall = if ($Result.Summary.RateA -gt 0) { [Math]::Round(100.0 * ($Result.Summary.RateB - $Result.Summary.RateA) / $Result.Summary.RateA, 1) } else { 0 }
     [void]$sb.AppendLine('- 总体变化：' + $overall + ' %')
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('| 进程 | 接口方法 | A 次/分 | B 次/分 | 变化 | 变化率 |')
+    [void]$sb.AppendLine('| ' + $(if ($Result.Layer -eq 'accesses') { '包名' } else { '进程' }) + ' | ' + $(if ($Result.Layer -eq 'accesses') { 'op' } else { '接口方法' }) + ' | A 次/分 | B 次/分 | 变化 | 变化率 |')
     [void]$sb.AppendLine('| --- | --- | --- | --- | --- | --- |')
     foreach ($row in $Result.Rows) {
         $pct = if ($null -eq $row.ChangePct) { '新增' } else { "$($row.ChangePct) %" }
-        [void]$sb.AppendLine('| ' + $row.Process + ' | ' + $row.Interface + '.' + $row.Method + ' | ' + (Format-Rate $row.RateA) + ' | ' + (Format-Rate $row.RateB) + ' | ' + (Format-Rate $row.Delta) + ' | ' + $pct + ' |')
+        $what = if ($Result.Layer -eq 'accesses') { $row.Method } else { $row.Interface + '.' + $row.Method }
+        [void]$sb.AppendLine('| ' + $row.Process + ' | ' + $what + ' | ' + (Format-Rate $row.RateA) + ' | ' + (Format-Rate $row.RateB) + ' | ' + (Format-Rate $row.Delta) + ' | ' + $pct + ' |')
     }
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('> 变化率的分母是 A 窗口频率。绝对值很小的条目（< 1 次/分）容易受噪声影响，别单独拿它下结论。')

@@ -123,6 +123,15 @@ $abAcc = Compare-LabWindows -Export $export -Config $config -Layer accesses `
     -BStart '2026-12-14T10:02:00' -BEnd '2026-12-14T10:04:00' -Top 5
 Test-Assert -Name '访问层 A 窗口总数' -Actual $abAcc.Summary.TotalA -Expected 2
 Test-Assert -Name '访问层 B 窗口总数' -Actual $abAcc.Summary.TotalB -Expected 8
+$abAccText = Format-AbReport -Result $abAcc -LabelA '改前' -LabelB '改后'
+Test-Assert -Name '访问层报告表头用包名' -Actual ($abAccText -like '*| 包名 | op |*') -Expected $true
+
+Write-Host ''
+Write-Host '── 7. 窗口折算 ───────────────────────────'
+$clipped = Select-ExportWindow -Export $export -Start '2026-12-14T10:00:00' -End '2026-12-14T10:02:00'
+$clippedRange = Get-ObservationRange -Export $clipped
+Test-Assert -Name '裁剪后覆盖分钟按比例' -Actual $clippedRange.CoveredMinutes -Expected 1.6
+Test-Assert -Name '裁剪后中断数按比例' -Actual $clippedRange.Interruptions -Expected 0
 
 Write-Host ''
 Write-Host '── 7. 报告渲染 ───────────────────────────'

@@ -181,7 +181,8 @@ function New-DeviceReport {
             $state = Get-PackageState -Package $pkg -AdbPath $AdbPath -Serial $Serial
             $bucket = Get-StandbyBucket -Package $pkg -AdbPath $AdbPath -Serial $Serial
             $white = Test-DozeWhitelisted -Package $pkg -AdbPath $AdbPath -Serial $Serial
-            [void]$sb.AppendLine('| `' + $pkg + '` | ' + $(if ($state.Installed) { '是' } else { '否' }) + ' | ' + $state.Enabled + ' | ' + $state.Stopped + ' | ' + $bucket.Name + ' | ' + $(if ($white) { '在白名单' } else { '否' }) + ' |')
+            $stoppedText = if ($null -eq $state.Stopped) { '-' } elseif ($state.Stopped) { '是' } else { '否' }
+            [void]$sb.AppendLine('| `' + $pkg + '` | ' + $(if ($state.Installed) { '是' } else { '否' }) + ' | ' + $state.Enabled + ' | ' + $stoppedText + ' | ' + $bucket.Name + ' | ' + $(if ($white) { '在白名单' } else { '否' }) + ' |')
         }
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine('> 关键提醒：`enabled=3`（用户停用）只阻止**新的启动**，不会杀掉已经在跑的进程。停用后必须再查一次进程是否真的退出。')

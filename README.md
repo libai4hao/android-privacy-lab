@@ -87,6 +87,7 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 - `config/settings.psd1` 是默认值，`config/local.psd1` 覆盖它，**本机路径只写在 local 里**，不进版本库。
 - `settings.psd1` 的 `AdbPath` 留空时按 PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT` → `%LOCALAPPDATA%\Android\Sdk\platform-tools` 的顺序查找，找不到才报错。
 - 新增厂商/新 op 类别只改 `categories.psd1`，不改代码。
+- 多值参数既可以用空格分隔，也可以逗号连写（`-Package a,b,c`、`-ExtraBreakdown state,thread`）——`pwsh -File` 会把逗号列表当成一个参数，脚本里统一摊平后再校验。
 
 ## 环境要求
 

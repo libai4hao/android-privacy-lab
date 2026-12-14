@@ -33,7 +33,8 @@ param(
     [int]$TopN = 0,
     [string]$Start,
     [string]$End,
-    [ValidateSet('interface', 'thread', 'state')][string[]]$ExtraBreakdown = @()
+    # 不能用 ValidateSet：命令行里 "state,thread" 会作为一个字符串进来，先摊平再自己校验。
+    [string[]]$ExtraBreakdown = @()
 )
 
 Set-StrictMode -Version 2.0
@@ -58,6 +59,10 @@ if (-not $Out) {
 }
 
 $extra = @(Expand-ListArg -Value $ExtraBreakdown)
+$allowedBy = @('interface', 'thread', 'state')
+foreach ($by in $extra) {
+    if ($allowedBy -notcontains $by) { throw ("-ExtraBreakdown 只支持 " + ($allowedBy -join ' / ') + "，收到：$by") }
+}
 $report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra
 Write-Host $report
 

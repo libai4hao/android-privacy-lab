@@ -100,8 +100,12 @@ function Get-NodeCenter {
     return $null
 }
 
-$xml = Get-UiSnapshot -AdbPath $adb -Serial $serial
-$nodes = @($xml.SelectNodes('//node[@text!=""]'))
+# 只有列表/按文字点击需要控件树；坐标点击、按键、滑动不必 dump（SurfaceView 会 dump 失败）。
+$nodes = @()
+if ($PSCmdlet.ParameterSetName -eq 'List' -or $PSCmdlet.ParameterSetName -eq 'Text') {
+    $xml = Get-UiSnapshot -AdbPath $adb -Serial $serial
+    $nodes = @($xml.SelectNodes('//node[@text!=""]'))
+}
 
 switch ($PSCmdlet.ParameterSetName) {
     'List' {

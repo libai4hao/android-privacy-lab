@@ -198,6 +198,16 @@ function Select-ExportWindow {
     $accesses = @(Select-TimeWindow -Rows $Export.Accesses -Start $Start -End $End)
     $connections = @(Select-TimeWindow -Rows $Export.Connections -Start $Start -End $End)
 
+    # 附加数据源可能不存在（老导出包没有 dns/process_starts），逐个判空再裁。
+    $dns = @()
+    if ($Export.PSObject.Properties.Name -contains 'Dns') { $dns = @(Select-TimeWindow -Rows $Export.Dns -Start $Start -End $End) }
+    $starts = @()
+    if ($Export.PSObject.Properties.Name -contains 'ProcessStarts') { $starts = @(Select-TimeWindow -Rows $Export.ProcessStarts -Start $Start -End $End) }
+    $events = @()
+    if ($Export.PSObject.Properties.Name -contains 'MonitorEvents') { $events = @(Select-TimeWindow -Rows $Export.MonitorEvents -Start $Start -End $End) }
+    $sessions = @()
+    if ($Export.PSObject.Properties.Name -contains 'Sessions') { $sessions = $Export.Sessions }
+
     $first = $null
     $last = $null
     foreach ($set in @($calls, $accesses, $connections)) {
@@ -214,11 +224,11 @@ function Select-ExportWindow {
         Accesses    = $accesses
         Calls       = $calls
         Connections = $connections
-        Dns         = @(Select-TimeWindow -Rows $Export.Dns -Start $Start -End $End)
-        ProcessStarts = @(Select-TimeWindow -Rows $Export.ProcessStarts -Start $Start -End $End)
-        Sessions    = $Export.Sessions
-        MonitorEvents = @(Select-TimeWindow -Rows $Export.MonitorEvents -Start $Start -End $End)
-        Timeline    = $Export.Timeline
+        Dns         = $dns
+        ProcessStarts = $starts
+        Sessions    = $sessions
+        MonitorEvents = $events
+        Timeline    = if ($Export.PSObject.Properties.Name -contains 'Timeline') { $Export.Timeline } else { @() }
         FirstTime   = $first
         LastTime    = $last
         WindowStart = if ($Start) { Normalize-TimeKey -Value $Start } else { $null }
@@ -343,8 +353,7 @@ function Import-JiumiExport {
     if (Test-Path -LiteralPath $startsPath) { $processStarts = @(Import-Csv -LiteralPath $startsPath -Encoding UTF8) }
     $eventsPath = Join-Path $raw 'monitor_events.csv'
     if (Test-Path -LiteralPath $eventsPath) { $monitorEvents = @(Import-Csv -LiteralPath $eventsPath -Encoding UTF8) }
-    $timelinePath = Join-Path $dir 'timeline.csv'
-    if (Test-Path -LiteralPath $timelinePath) { $timeline = @(Import-Csv -LiteralPath $timelinePath -Encoding UTF8) }
+    # timeline.csv 是给人看的逐行视图（实测比 calls.csv 还大），分析用不到，不读，省几秒和几十 MB 内存。
     $sessionsPath = Join-Path $dir 'sessions.csv'
     if (Test-Path -LiteralPath $sessionsPath) { $sessions = @(Import-Csv -LiteralPath $sessionsPath -Encoding UTF8) }
 
