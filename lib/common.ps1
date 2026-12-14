@@ -460,8 +460,13 @@ function Expand-JiumiExport {
     } catch {
         # 只有「文件不是有效 zip」才能怪到截断头上；目录已存在、磁盘满、权限不足要说清是别的原因，
         # 否则用户会去重拉一个本来没问题的包。
+        # PowerShell 把 .NET 异常包成 MethodInvocationException，真正的 InvalidDataException 在 InnerException 里；
+        # 消息随系统语言变（中文 5.1 是「找不到中央目录结尾记录」），类型判断 + 中英文关键词都要看。
+        $inner = $_.Exception.InnerException
         $reason = "$($_.Exception.Message)"
-        $isCorrupt = ($_.Exception -is [System.IO.InvalidDataException]) -or ($reason -match 'not a valid zip|End of Central Directory|corrupt|CRC')
+        $innerMsg = if ($inner) { "$($inner.Message)" } else { '' }
+        $isCorrupt = ($inner -is [System.IO.InvalidDataException]) -or
+            ($reason + ' ' + $innerMsg) -match 'not a valid zip|End of Central Directory|找不到中央目录|中央目录结尾|corrupt|CRC'
         $hint = if ($isCorrupt) { '包里像是缺了结尾（End of Central Directory），通常是手机上还没写完就 adb pull，或下载被中断。重新导出一次再拉。' } else { '这不是包损坏导致的（见上面的原始错误），常见原因：目标目录已存在同名文件、磁盘空间不足、文件被占用。' }
         # 解压失败时把自己刚建的半成品目录收掉，别在工作区里留一堆空目录。
         Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
