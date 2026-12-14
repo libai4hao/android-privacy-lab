@@ -67,6 +67,11 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
+# 只给一半坐标会悄悄点到 y=0（状态栏），比报错更危险。
+if ($PSCmdlet.ParameterSetName -eq 'Tap') {
+    if ($PSBoundParameters.ContainsKey('TapX') -ne $PSBoundParameters.ContainsKey('TapY')) { throw '-TapX 与 -TapY 必须同时给。' }
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path (Join-Path $root 'lib') 'common.ps1')
 

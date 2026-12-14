@@ -27,6 +27,12 @@
 .PARAMETER Advise
     追加「可动作性」小节：只对 categories.psd1 里写了 Action 的已知进程给动作，不推断未知进程。
 
+.PARAMETER PairMinRows
+    成对取样判定的最少行数，缺省 20。报告脚注会写当前值。
+
+.PARAMETER PairMinRatio
+    成对取样判定的时间戳重合比例（0~1），缺省 0.9。
+
 .EXAMPLE
     .\scripts\Invoke-Analyze.ps1 -Export "<导出目录或 zip>" -Out .\out\report.md
 .EXAMPLE
@@ -42,6 +48,8 @@ param(
     # 不能用 ValidateSet：命令行里 "state,thread" 会作为一个字符串进来，先摊平再自己校验。
     [string[]]$ExtraBreakdown = @(),
     [string]$RateBasis = 'span',
+    [int]$PairMinRows = 20,
+    [double]$PairMinRatio = 0.9,
     [switch]$Advise
 )
 
@@ -77,7 +85,7 @@ $allowedBy = @('interface', 'thread', 'state')
 foreach ($by in $extra) {
     if ($allowedBy -notcontains $by) { throw ("-ExtraBreakdown 只支持 " + ($allowedBy -join ' / ') + "，收到：$by") }
 }
-$report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra -RateBasis $basis -Advise:$Advise
+$report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra -RateBasis $basis -PairMinRows $PairMinRows -PairMinRatio $PairMinRatio -Advise:$Advise
 Write-Host $report
 
 if (-not $config.Settings.KeepWorkDir) {

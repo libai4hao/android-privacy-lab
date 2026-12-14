@@ -170,6 +170,35 @@ $errBad = ''
 try { & $abScript -Export 'not-a-real-export' -WindowAStart '10:00' -WindowAEnd '10:17' -WindowBStart '10:17' -WindowBEnd '10:34' -Layer 'nope' -ErrorAction Stop } catch { $errBad = "$($_.Exception.Message)" }
 Test-Assert -Name 'Layer 非法值被拒' -Actual ($errBad -like '*只支持*') -Expected $true
 Test-Assert -Name '报错早于读包' -Actual ($errBad -like '*not-a-real-export*') -Expected $false
+Test-Assert -Name '频率口径写进抬头（span）' -Actual ($noAdvise -like '*默认按上面的记录跨度算*') -Expected $true
+$covered = New-AnalysisReport -Export $export -Config $config -RateBasis covered
+Test-Assert -Name '频率口径写进抬头（covered）' -Actual ($covered -like '*频率按覆盖分钟算*') -Expected $true
+Test-Assert -Name 'covered 不再声称按跨度' -Actual ($covered -like '*默认按上面的记录跨度算*') -Expected $false
+$loose = New-AnalysisReport -Export $export -Config $config -PairMinRows 5 -PairMinRatio 0.8
+Test-Assert -Name '成对阈值可改且写进脚注' -Actual ($loose -like '*80 %*' -and $loose -like '*5 行*') -Expected $true
+$errTap = ''
+try { & (Join-Path (Join-Path $root 'scripts') 'Invoke-UiTap.ps1') -TapX 540 -ErrorAction Stop } catch { $errTap = "$($_.Exception.Message)" }
+Test-Assert -Name '缺 -TapY 时拒绝执行' -Actual ($errTap -like '*必须同时给*') -Expected $true
+
+Write-Host ''
+Write-Host '── 13. 坏包与解压提示 ─────────────────────'
+$zipDir = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-zip-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $zipDir -Force | Out-Null
+$badZip = Join-Path $zipDir 'broken.zip'
+$bytes = New-Object byte[] 2048
+(New-Object System.Random 7).NextBytes($bytes)
+[System.IO.File]::WriteAllBytes($badZip, $bytes)
+$badMsg = ''
+try { Expand-JiumiExport -Path $badZip -Config $config -ErrorAction Stop | Out-Null } catch { $badMsg = "$($_.Exception.Message)" }
+Test-Assert -Name '坏包指向截断原因' -Actual ($badMsg -like '*缺了结尾*') -Expected $true
+Test-Assert -Name '坏包不再一概断言截断' -Actual ($badMsg -like '*这不是包损坏导致的*') -Expected $false
+
+$goodZip = Join-Path $zipDir 'good.zip'
+Compress-Archive -Path (Join-Path (Join-Path (Join-Path $root 'samples') 'mini-export') '*') -DestinationPath $goodZip -Force
+$goodDir = Expand-JiumiExport -Path $goodZip -Config $config
+Test-Assert -Name '正常包解压成功' -Actual (Test-Path -LiteralPath (Join-Path (Join-Path $goodDir 'raw') 'calls.csv')) -Expected $true
+Remove-Item -LiteralPath $zipDir -Recurse -Force -ErrorAction SilentlyContinue
+if ($goodDir -and (Test-Path -LiteralPath $goodDir)) { Remove-Item -LiteralPath $goodDir -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host ''
 Write-Host '── 10. AppOps 文本解析 ───────────────────'
 . (Join-Path (Join-Path $root 'lib') 'device.ps1')

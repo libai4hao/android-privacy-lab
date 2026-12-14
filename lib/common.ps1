@@ -328,7 +328,12 @@ function Expand-JiumiExport {
     try {
         [System.IO.Compression.ZipFile]::ExtractToDirectory($resolved, $target)
     } catch {
-        throw ("解压失败：" + $resolved + "`n" + $_.Exception.Message + "`n常见原因：手机上还没写完就 adb pull 了（得到截断的包），或下载过程被中断。重新导出一次再拉。")
+        # 只有「文件不是有效 zip」才能怪到截断头上；目录已存在、磁盘满、权限不足要说清是别的原因，
+        # 否则用户会去重拉一个本来没问题的包。
+        $reason = "$($_.Exception.Message)"
+        $isCorrupt = ($_.Exception -is [System.IO.InvalidDataException]) -or ($reason -match 'not a valid zip|End of Central Directory|corrupt|CRC')
+        $hint = if ($isCorrupt) { '包里像是缺了结尾（End of Central Directory），通常是手机上还没写完就 adb pull，或下载被中断。重新导出一次再拉。' } else { '这不是包损坏导致的（见上面的原始错误），常见原因：目标目录已存在同名文件、磁盘空间不足、文件被占用。' }
+        throw ("解压失败：" + $resolved + "`n" + $reason + "`n" + $hint)
     }
 
     if (Test-Path -LiteralPath (Join-Path (Join-Path $target 'raw') 'calls.csv')) { return $target }

@@ -65,12 +65,12 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 
 ## 分析输出长什么样
 
-`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、监测启停（`raw/monitor_events.csv`）、重点关注接口、已知行为特征。三个开关会改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度、`-RateBasis covered` 用监测覆盖分钟当频率分母、`-Advise` 追加「可动作性」（只对配置里写了 Action 的已知进程开口）。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度与 `sessions.csv` 的监测覆盖分钟数。
+`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、监测启停（`raw/monitor_events.csv`）、重点关注接口、已知行为特征。三个开关会改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度、`-RateBasis covered` 用监测覆盖分钟当频率分母、`-Advise` 追加「可动作性」：只覆盖 `categories.psd1` 的 `KnownPollers`，没写 `Action` 的会标「暂无已验证的动作」，不推断未知进程。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度与 `sessions.csv` 的监测覆盖分钟数。
 
 两条判读规矩写在报告里，也写在 [方法论](docs/方法论.md)：
 
 - **被拒 ≠ 没发生**：`result=3` 是"反复尝试但被挡住"，算开销、不算泄露。
-- **成对 ≠ 两份**：同一方法下两组记录的时间戳有 90% 以上重合（以小集合为分母，且至少 20 行），判为同一事件的重复记账，整改收益只有一份。阈值在 `Get-PairedSources` 的 `-MinRows` / `-MinMatchRatio` 里改，报告里会把当前阈值写出来。
+- **成对 ≠ 两份**：同一方法下两组记录的时间戳有 90% 以上重合（以小集合为分母，且至少 20 行），判为同一事件的重复记账，整改收益只有一份。阈值用 `Invoke-Analyze.ps1 -PairMinRatio` / `-PairMinRows` 调，报告脚注会把当前阈值写出来。
 
 ## 一个已跑通的案例
 
@@ -88,7 +88,7 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 ## 配置约定
 
 - `config/settings.psd1` 是默认值，`config/local.psd1` 覆盖它，**本机路径只写在 local 里**，不进版本库。
-- `settings.psd1` 的 `AdbPath` 留空时按 PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT` → `%LOCALAPPDATA%\Android\Sdk\platform-tools` 的顺序查找，找不到才报错。
+- `settings.psd1` 的 `AdbPath` 留空时按 PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT` → `%LOCALAPPDATA%\Android\Sdk\platform-tools` → `C:\Android\platform-tools` 的顺序查找，找不到才报错。
 - 新增厂商/新 op 类别只改 `categories.psd1`，不改代码。
 - 多值参数既可以用空格分隔，也可以逗号连写（`-Package a,b,c`、`-ExtraBreakdown state,thread`）——`pwsh -File` 会把逗号列表当成一个参数，脚本里统一摊平后再校验。
 

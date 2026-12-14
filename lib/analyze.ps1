@@ -474,7 +474,9 @@ function New-AnalysisReport {
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('- 时间范围：`' + $range.FirstTime + '` → `' + $range.LastTime + '`（共 ' + ('{0:N1}' -f $range.Minutes) + ' 分钟）')
     if ($range.SessionCount -gt 0 -and $range.CoveredMinutes -gt 0) {
-        [void]$sb.AppendLine('- 监测覆盖：' + ('{0:N1}' -f $range.CoveredMinutes) + ' 分钟 / ' + $range.SessionCount + ' 个会话 / ' + $range.Interruptions + ' 次中断（sessions.csv）。频率一律按上面的记录跨度算，不是按覆盖分钟数。')
+        $coverBasis = '默认按上面的记录跨度算频率，不是按覆盖分钟数'
+        if ($RateBasis -eq 'covered') { $coverBasis = '频率按覆盖分钟算（-RateBasis covered），与按跨度的历史报告不可直接比' }
+        [void]$sb.AppendLine('- 监测覆盖：' + ('{0:N1}' -f $range.CoveredMinutes) + ' 分钟 / ' + $range.SessionCount + ' 个会话 / ' + $range.Interruptions + ' 次中断（sessions.csv）。' + $coverBasis + '。')
     }
     [void]$sb.AppendLine('- 记录规模：调用 ' + (Format-Number $totalCalls) + ' 次 / ' + (Format-Number $Export.Calls.Count) + ' 行；权限访问 ' + (Format-Number $totalAccess) + ' 次 / ' + (Format-Number $Export.Accesses.Count) + ' 行；网络连接 ' + (Format-Number $totalConn) + ' 个（sockets 求和） / ' + (Format-Number $Export.Connections.Count) + ' 行')
     [void]$sb.AppendLine('')
