@@ -103,25 +103,60 @@ function Test-DozeWhitelisted {
     return ($hit.Count -gt 0)
 }
 
+function ConvertFrom-AppOpsText {
+    <#
+        appops get 的文本 → 有序字典（op → @{ Mode; LastUse; RejectTime }）。
+        两个坑：
+          1. op 名可能带数字（READ_VO2_MAX），别用 [A-Z_]+ 匹配。
+          2. 同一个 op 常出现两行：第一行是**生效模式**（foreground / ignore / allow），
+             第二行是原始模式加时间戳（allow; time=+5d…; rejectTime=+101d…）。
+             生效模式才是"现在到底允不允许"，所以取第一行；时间戳从两行里抓。
+        uid 级覆盖写成 `Uid mode: COARSE_LOCATION: foreground`，键记为 `Uid mode/COARSE_LOCATION`。
+    #>
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines)
+
+    $table = [ordered]@{}
+    foreach ($line in $Lines) {
+        $trim = "$line".Trim()
+        if ($trim -eq '') { continue }
+
+        $key = $null
+        $rest = $null
+        if ($trim -match '^Uid mode:\s*([A-Za-z0-9_]+):\s*(.+)$') {
+            $key = 'Uid mode/' + $Matches[1]
+            $rest = $Matches[2]
+        } elseif ($trim -match '^([A-Za-z0-9_]+):\s*(.+)$') {
+            $key = $Matches[1]
+            $rest = $Matches[2]
+        }
+        if (-not $key) { continue }
+
+        $mode = ($rest -split ';')[0].Trim()
+        $lastUse = ''
+        $reject = ''
+        if ($rest -match 'time=([^;]+)') { $lastUse = $Matches[1].Trim() }
+        if ($rest -match 'rejectTime=([^;]+)') { $reject = $Matches[1].Trim() }
+
+        if (-not $table.Contains($key)) {
+            $table[$key] = [pscustomobject]@{ Mode = $mode; LastUse = $lastUse; RejectTime = $reject }
+        } else {
+            # 第二行：模式可能不同（foreground vs allow），不覆盖生效模式，只补时间。
+            if (-not $table[$key].LastUse -and $lastUse) { $table[$key].LastUse = $lastUse }
+            if (-not $table[$key].RejectTime -and $reject) { $table[$key].RejectTime = $reject }
+        }
+    }
+    return $table
+}
+
 function Get-AppOpsSnapshot {
-    <# 解析 appops get <pkg>，返回 op → 模式/最近时间 的字典。 #>
+    <# 解析 appops get <pkg>，返回 op → 模式 的字典。 #>
     param(
         [Parameter(Mandatory = $true)][string]$Package,
         [Parameter(Mandatory = $true)][string]$AdbPath,
         [Parameter(Mandatory = $true)][string]$Serial
     )
     $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "appops get $Package")
-    $table = [ordered]@{}
-    foreach ($line in $lines) {
-        $trim = "$line".Trim()
-        if ($trim -match '^([A-Z_]+):\s*(.+)$') {
-            $op = $Matches[1]
-            $value = $Matches[2]
-            $mode = ($value -split ';')[0].Trim()
-            $table[$op] = $mode
-        }
-    }
-    return $table
+    return (ConvertFrom-AppOpsText -Lines $lines)
 }
 
 function Get-SettingValue {
@@ -192,20 +227,21 @@ function New-DeviceReport {
     if ($WithAppOps -and $Packages.Count -gt 0) {
         [void]$sb.AppendLine('## AppOps 快照（appops get）')
         [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('| 包名 | op | 模式 |')
-        [void]$sb.AppendLine('| --- | --- | --- |')
+        [void]$sb.AppendLine('| 包名 | op | 生效模式 | 最近使用 | 最近被拒 |')
+        [void]$sb.AppendLine('| --- | --- | --- | --- | --- |')
         foreach ($pkg in $Packages) {
             $ops = Get-AppOpsSnapshot -Package $pkg -AdbPath $AdbPath -Serial $Serial
             if ($ops.Count -eq 0) {
-                [void]$sb.AppendLine('| `' + $pkg + '` | _读取失败_ | - |')
+                [void]$sb.AppendLine('| `' + $pkg + '` | _读取失败_ | - | - | - |')
                 continue
             }
             foreach ($op in $ops.Keys) {
-                [void]$sb.AppendLine('| `' + $pkg + '` | `' + $op + '` | ' + $ops[$op] + ' |')
+                $entry = $ops[$op]
+                [void]$sb.AppendLine('| `' + $pkg + '` | `' + $op + '` | ' + $entry.Mode + ' | ' + $entry.LastUse + ' | ' + $entry.RejectTime + ' |')
             }
         }
         [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('> 这里只列出被显式设置过的 op；没出现的 op 走系统默认。')
+        [void]$sb.AppendLine('> 只列出被显式设置过的 op，没出现的走系统默认。`foreground` 是「仅前台允许」，比 `allow` 更严；时间戳形如 `+5d4h2m ago`，由系统给出。')
         [void]$sb.AppendLine('')
     }
 

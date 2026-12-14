@@ -134,6 +134,23 @@ Test-Assert -Name '裁剪后覆盖分钟按比例' -Actual $clippedRange.Covered
 Test-Assert -Name '裁剪后中断数按比例' -Actual $clippedRange.Interruptions -Expected 0
 
 Write-Host ''
+Write-Host '── 8. AppOps 文本解析 ────────────────────'
+. (Join-Path (Join-Path $root 'lib') 'device.ps1')
+$appops = ConvertFrom-AppOpsText -Lines @(
+    'FINE_LOCATION: foreground',
+    'READ_VO2_MAX: ignore',
+    'Uid mode: COARSE_LOCATION: foreground',
+    'FINE_LOCATION: allow; time=+5d4h2m35s623ms ago; rejectTime=+101d3h47m52s475ms ago',
+    '',
+    'No operations.'
+)
+Test-Assert -Name 'AppOps 解析条数' -Actual $appops.Count -Expected 3
+Test-Assert -Name 'AppOps 取生效模式' -Actual $appops['FINE_LOCATION'].Mode -Expected 'foreground'
+Test-Assert -Name 'AppOps 第二行补时间' -Actual $appops['FINE_LOCATION'].LastUse -Expected '+5d4h2m35s623ms ago'
+Test-Assert -Name 'AppOps 带数字的 op 名' -Actual $appops['READ_VO2_MAX'].Mode -Expected 'ignore'
+Test-Assert -Name 'AppOps uid 级覆盖' -Actual $appops['Uid mode/COARSE_LOCATION'].Mode -Expected 'foreground'
+
+Write-Host ''
 Write-Host '── 7. 报告渲染 ───────────────────────────'
 $report = New-AnalysisReport -Export $export -Config $config
 $hasSections = @('调用量 Top 进程', '权限访问', '稳态轮询榜', '成对取样') | Where-Object { $report -like ("*" + $_ + "*") }
