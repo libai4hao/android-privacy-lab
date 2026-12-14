@@ -58,7 +58,8 @@ $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path (Join-Path $root 'lib') 'common.ps1')
-. (Join-Path (Join-Path $root 'lib') 'analyze.ps1')
+. (Join-Path (Join-Path $root 'lib') 'stats.ps1')
+. (Join-Path (Join-Path $root 'lib') 'report.ps1')
 
 $config = Get-LabConfig
 if ($TopN -le 0) { $TopN = [int]$config.Settings.TopN }

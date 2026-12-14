@@ -572,6 +572,16 @@ function Format-Rate {
     return ('{0:N1}' -f [double]$Value)
 }
 
+function Format-Bytes {
+    <# 字节数 → 人能读的 B / KB / MB / GB（1 KB = 1024 B，和 adb/netstat 的口径一致）。 #>
+    param($Value)
+    $v = [double]$Value
+    if ($v -ge 1GB) { return ('{0:N2} GB' -f ($v / 1GB)) }
+    if ($v -ge 1MB) { return ('{0:N2} MB' -f ($v / 1MB)) }
+    if ($v -ge 1KB) { return ('{0:N1} KB' -f ($v / 1KB)) }
+    return ('{0:N0} B' -f $v)
+}
+
 function Write-LabNote {
     param([string]$Message)
     Write-Host ("[privacy-lab] " + $Message)

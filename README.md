@@ -18,7 +18,8 @@ android-privacy-lab/
 │  └─ local.psd1             本机覆盖（已 gitignore，见 local.psd1.example）
 ├─ lib/
 │  ├─ common.ps1             配置、adb、导出包读取、Markdown 渲染
-│  ├─ analyze.ps1            三口径归属 + 轮询榜 + 成对识别 + 报告
+│  ├─ stats.ps1              三口径归属 + 轮询榜 + 成对识别 + 字节量/代理标签
+│  ├─ report.ps1             报告渲染（只拼 Markdown，不做统计）
 │  ├─ abtest.ps1             等长窗口 A/B 对照
 │  └─ device.ps1             设备体检（停用/进程/分组/白名单/开关）
 ├─ scripts/
@@ -76,7 +77,7 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 
 ## 分析输出长什么样
 
-`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、监测启停（`raw/monitor_events.csv`）、重点关注接口、已知行为特征。三个开关会改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度、`-RateBasis covered` 用监测覆盖分钟当频率分母、`-Advise` 追加「可动作性」：只覆盖 `categories.psd1` 的 `KnownPollers`，没写 `Action` 的会标「暂无已验证的动作」，不推断未知进程。「已知行为特征」与「可动作性」都按包名基名做**全量**合计（`com.tencent.mm:push` 归到 `com.tencent.mm`），不受 `-TopN` 影响。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度与 `sessions.csv` 的监测覆盖分钟数。
+`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层，带 `proxied=1` 的代理标签）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、网络连接（按字节：上行/下行/后台上行/socket）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、监测启停（`raw/monitor_events.csv`）、重点关注接口、已知行为特征。三个开关会改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度、`-RateBasis covered` 用监测覆盖分钟当频率分母、`-Advise` 追加「可动作性」：只覆盖 `categories.psd1` 的 `KnownPollers`，没写 `Action` 的会标「暂无已验证的动作」，不推断未知进程。「已知行为特征」与「可动作性」都按包名基名做**全量**合计（`com.tencent.mm:push` 归到 `com.tencent.mm`），不受 `-TopN` 影响。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度与 `sessions.csv` 的监测覆盖分钟数。
 
 两条判读规矩写在报告里，也写在 [方法论](docs/方法论.md)：
 

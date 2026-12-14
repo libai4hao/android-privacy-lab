@@ -15,7 +15,8 @@ $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path (Join-Path $root 'lib') 'common.ps1')
-. (Join-Path (Join-Path $root 'lib') 'analyze.ps1')
+. (Join-Path (Join-Path $root 'lib') 'stats.ps1')
+. (Join-Path (Join-Path $root 'lib') 'report.ps1')
 . (Join-Path (Join-Path $root 'lib') 'abtest.ps1')
 
 $script:Passed = 0
@@ -110,6 +111,27 @@ Test-Assert -Name 'uid 对齐：微信进程' -Actual $mmRow.Process -Expected '
 Test-Assert -Name '微信允许次数' -Actual $mmRow.Allowed -Expected 2
 Test-Assert -Name '微信被拒次数' -Actual $mmRow.Refused -Expected 7
 Test-Assert -Name '微信主要类别' -Actual $mmRow.TopCategory -Expected '使用记录'
+Test-Assert -Name '无代理时标签为空' -Actual ("$($mmRow.Proxied)") -Expected '0'
+
+# proxied=1：责任按 package 记，attribution 是系统代打的标签，报告里要能看到。
+$proxyExport = [pscustomobject]@{
+    Directory     = '<fake>'
+    Extracted     = $false
+    FirstTime     = '2026-12-14T10:01:00+08:00'
+    LastTime      = '2026-12-14T10:01:30+08:00'
+    Calls         = @([pscustomobject]@{ time = '2026-12-14T10:01:00+08:00'; uid = '10350'; process = 'com.tencent.mm:push'; interface = 'IWifiManager'; method = 'getConnectionInfo'; count = 1; state = 'bg' })
+    Accesses      = @([pscustomobject]@{ time = '2026-12-14T10:01:10+08:00'; uid = '10350'; package = 'com.tencent.mm'; op = 'android:fine_location'; count = 2; result = '0'; proxied = 'true'; attribution = 'com.android.systemui' })
+    Connections   = @()
+    Dns           = @()
+    ProcessStarts = @()
+    Sessions      = @()
+    MonitorEvents = @()
+}
+$proxyRows = @(Get-ProcessAccessBreakdown -Export $proxyExport -Config $config)
+Test-Assert -Name '代理访问次数' -Actual $proxyRows[0].Proxied -Expected 2
+Test-Assert -Name '代理标签来源' -Actual $proxyRows[0].Attribution -Expected 'com.android.systemui'
+$proxyReport = New-AnalysisReport -Export $proxyExport -Config $config
+Test-Assert -Name '报告写出代理标签' -Actual ($proxyReport -like '*com.android.systemui（2 次 / 共 2 次代理）*') -Expected $true
 
 Write-Host ''
 Write-Host '── 5. 域名与拉起 ─────────────────────────'
@@ -120,6 +142,13 @@ Test-Assert -Name '域名归属包名' -Actual (($dns | Where-Object { $_.Domain
 $starts = @(Get-ProcessStartBreakdown -Export $export)
 Test-Assert -Name '拉起榜首' -Actual $starts[0].Process -Expected 'com.tencent.mm:push'
 Test-Assert -Name '拉起次数' -Actual $starts[0].Starts -Expected 2
+
+$bytes = @(Get-ConnectionByteBreakdown -Export $export)
+Test-Assert -Name '字节榜首应用' -Actual $bytes[0].Package -Expected 'com.tencent.mm'
+Test-Assert -Name '上行字节合计' -Actual $bytes[0].Sent -Expected 8704
+Test-Assert -Name '下行字节合计' -Actual $bytes[0].Received -Expected 4352
+Test-Assert -Name '后台上行合计' -Actual $bytes[0].BackgroundSent -Expected 8704
+Test-Assert -Name 'socket 合计' -Actual $bytes[0].Sockets -Expected 3
 
 Write-Host ''
 Write-Host '── 6. 轮询与配对 ─────────────────────────'
@@ -291,6 +320,8 @@ Write-Host '── 14. 报告渲染 ──────────────�
 $report = New-AnalysisReport -Export $export -Config $config
 $hasSections = @('调用量 Top 进程', '权限访问', '稳态轮询榜', '成对取样') | Where-Object { $report -like ("*" + $_ + "*") }
 Test-Assert -Name '报告小节数' -Actual @($hasSections).Count -Expected 4
+Test-Assert -Name '报告含网络字节小节' -Actual ($report -like '*网络连接（按字节*') -Expected $true
+Test-Assert -Name '报告字节数可读化' -Actual ($report -like '*8.5 KB*') -Expected $true
 Test-Assert -Name '重点关注命中 Wi-Fi 查询' -Actual ($report -like '*Wi-Fi 状态查询*') -Expected $true
 Test-Assert -Name '重点关注命中进程枚举' -Actual ($report -like '*运行中进程枚举*') -Expected $true
 
