@@ -19,7 +19,7 @@ function Get-ObservationRange {
     $last = $Export.LastTime
     $minutes = 0
     if ($first -and $last) {
-        $minutes = ([datetime]::Parse($last) - [datetime]::Parse($first)).TotalMinutes
+        $minutes = ((ConvertTo-LabDateTime $last) - (ConvertTo-LabDateTime $first)).TotalMinutes
     }
 
     $covered = 0
@@ -29,8 +29,8 @@ function Get-ObservationRange {
     # 裁过窗口时按会话与窗口的重叠算覆盖，不能直接拿整表的 covered_minutes 相加（那是全包口径）。
     $winStart = $null
     $winEnd = $null
-    if ($Export.PSObject.Properties.Name -contains 'WindowStart' -and $Export.WindowStart) { $winStart = [datetime]::Parse($Export.WindowStart) }
-    if ($Export.PSObject.Properties.Name -contains 'WindowEnd' -and $Export.WindowEnd) { $winEnd = [datetime]::Parse($Export.WindowEnd) }
+    if ($Export.PSObject.Properties.Name -contains 'WindowStart' -and $Export.WindowStart) { $winStart = ConvertTo-LabDateTime $Export.WindowStart }
+    if ($Export.PSObject.Properties.Name -contains 'WindowEnd' -and $Export.WindowEnd) { $winEnd = ConvertTo-LabDateTime $Export.WindowEnd }
 
     $sessionRows = @()
     if ($Export.PSObject.Properties.Name -contains 'Sessions') { $sessionRows = @($Export.Sessions) }
@@ -44,10 +44,10 @@ function Get-ObservationRange {
             # 有窗口就按重叠比例折算。会话的 end 为空表示还在进行中，用最后一条记录的时间兜底。
             $sStart = $null
             $sEnd = $null
-            if ("$($row.start)") { $sStart = [datetime]::Parse("$($row.start)") }
-            if ("$($row.end)") { $sEnd = [datetime]::Parse("$($row.end)") }
-            if (-not $sStart) { if ($winStart) { $sStart = $winStart } elseif ($first) { $sStart = [datetime]::Parse($first) } }
-            if (-not $sEnd) { if ($winEnd) { $sEnd = $winEnd } elseif ($last) { $sEnd = [datetime]::Parse($last) } }
+            if ("$($row.start)") { $sStart = ConvertTo-LabDateTime "$($row.start)" }
+            if ("$($row.end)") { $sEnd = ConvertTo-LabDateTime "$($row.end)" }
+            if (-not $sStart) { if ($winStart) { $sStart = $winStart } elseif ($first) { $sStart = ConvertTo-LabDateTime $first } }
+            if (-not $sEnd) { if ($winEnd) { $sEnd = $winEnd } elseif ($last) { $sEnd = ConvertTo-LabDateTime $last } }
             if ($sStart -and $sEnd) {
                 $from = if ($winStart -and $sStart -lt $winStart) { $winStart } else { $sStart }
                 $to = if ($winEnd -and $sEnd -gt $winEnd) { $winEnd } else { $sEnd }
@@ -349,7 +349,7 @@ function Get-PollingCandidates {
         $states = @{}
         foreach ($row in $group.Group) {
             $sum += [int]$row.count
-            [void]$times.Add([datetime]::Parse($row.time))
+            [void]$times.Add((ConvertTo-LabDateTime "$($row.time)"))
             $s = "$($row.state)"
             if (-not $states.ContainsKey($s)) { $states[$s] = 0 }
             $states[$s] = $states[$s] + [int]$row.count

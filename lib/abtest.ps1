@@ -31,7 +31,7 @@ function Get-WindowTotals {
     $startKey = $window.Start
     $endKey = $window.End
     if (-not $startKey -or -not $endKey) { throw '窗口两端都要有值。' }
-    $minutes = ([datetime]::Parse($endKey) - [datetime]::Parse($startKey)).TotalMinutes
+    $minutes = ((ConvertTo-LabDateTime $endKey) - (ConvertTo-LabDateTime $startKey)).TotalMinutes
     if ($minutes -le 0) { throw "窗口长度无效：$Start → $End（解析为 $startKey → $endKey）" }
 
     if ($Layer -eq 'accesses') {

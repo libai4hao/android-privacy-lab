@@ -194,6 +194,21 @@ function Format-Clock {
     return ('{0:D2}:{1:D2}:{2:D2}' -f $Hour, $Minute, $Second)
 }
 
+function ConvertTo-LabDateTime {
+    <#
+        ISO 时间戳 → datetime，固定用 InvariantCulture。
+        不固定文化时，默认历法不是公历的区域设置（如 fa-IR）会把 ISO 串**静默**解析成
+        错误的日期——比报错糟得多。解析失败直接抛，给出值本身，方便定位是哪行数据。
+        不用 4 参 TryParse：.NET Framework 5.1 没有这个重载，Parse + try/catch 两边通吃。
+    #>
+    param([Parameter(Mandatory = $true)][string]$Value)
+    try {
+        return [datetime]::Parse($Value, [System.Globalization.CultureInfo]::InvariantCulture)
+    } catch {
+        throw ("时间戳解析失败（已按 InvariantCulture 尝试）：'$Value'。揪咪日志的 time / start / end 应为 ISO 8601 格式，这条数据可能坏了。")
+    }
+}
+
 function ConvertTo-TimeKey {
     <#
         把 2026-12-14T21:45:12+08:00 / 2026-12-14 21:45 / 9:45 统一成可比较的 yyyy-MM-ddTHH:mm:ss 前缀。
@@ -250,8 +265,8 @@ function Resolve-TimeWindow {
     $first = $null
     $last = $null
     if ($Export) {
-        if ("$($Export.FirstTime)") { try { $first = [datetime]::Parse("$($Export.FirstTime)") } catch { $first = $null } }
-        if ("$($Export.LastTime)") { try { $last = [datetime]::Parse("$($Export.LastTime)") } catch { $last = $null } }
+        if ("$($Export.FirstTime)") { try { $first = ConvertTo-LabDateTime "$($Export.FirstTime)" } catch { $first = $null } }
+        if ("$($Export.LastTime)") { try { $last = ConvertTo-LabDateTime "$($Export.LastTime)" } catch { $last = $null } }
     }
 
     $hasClockOnly = $false
@@ -271,10 +286,10 @@ function Resolve-TimeWindow {
         if ($End) {
             if ("$End".Trim() -match '^\d{4}-\d{2}-\d{2}$') {
                 # 只写日期的 End 按"含当天整天"处理：右开边界推到次日 00:00。
-                $endKey = ([datetime]::Parse("$End".Trim())).AddDays(1).ToString('yyyy-MM-ddTHH:mm:ss')
+                $endKey = (ConvertTo-LabDateTime "$End".Trim()).AddDays(1).ToString('yyyy-MM-ddTHH:mm:ss')
             } else {
                 $endKey = ConvertTo-TimeKey -Value $End -Anchor $anchor
-                if ($startKey -and ([datetime]::Parse($endKey) -le [datetime]::Parse($startKey))) {
+                if ($startKey -and ((ConvertTo-LabDateTime $endKey) -le (ConvertTo-LabDateTime $startKey))) {
                     # 两端只写时分且结束早于开始 → 跨零点。
                     $endKey = ConvertTo-TimeKey -Value $End -Anchor $anchor.AddDays(1)
                 }
@@ -284,8 +299,8 @@ function Resolve-TimeWindow {
         $chosen = [pscustomobject]@{ Start = $startKey; End = $endKey }
 
         if (-not $first -or -not $last) { break }
-        $probeStart = if ($startKey) { [datetime]::Parse($startKey) } else { $first }
-        $probeEnd = if ($endKey) { [datetime]::Parse($endKey) } else { $last }
+        $probeStart = if ($startKey) { ConvertTo-LabDateTime $startKey } else { $first }
+        $probeEnd = if ($endKey) { ConvertTo-LabDateTime $endKey } else { $last }
         if ($probeEnd -gt $first -and $probeStart -lt $last) { break }
     }
     return $chosen
@@ -477,6 +492,24 @@ function Expand-JiumiExport {
     throw "解压后找不到 raw/calls.csv：$target"
 }
 
+function Test-CsvColumns {
+    <#
+        断言 CSV 表头包含统计逻辑要用的列。揪咪改格式（改列名/删列）时，
+        让错误在导入时就指向"哪张表缺哪列"，而不是 StrictMode 在统计深处抛
+        PropertyNotFoundException——响亮但难定位。列可以多（新增列无害），不能少。
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string[]]$Required,
+        [Parameter(Mandatory = $true)][AllowNull()]$FirstRow
+    )
+    if ($null -eq $FirstRow) { return }   # 空表（只有表头或没有文件）不校验，走各统计函数自己的判空。
+    $missing = @($Required | Where-Object { $FirstRow.PSObject.Properties.Name -notcontains $_ })
+    if ($missing.Count -gt 0) {
+        throw ("揪咪导出格式可能变了：$Path 缺少列 " + ($missing -join ', ') + "。本工具按 0.15.x 的表头解析，先确认揪咪有没有升级，再到 README 记的版本对照看处理办法。")
+    }
+}
+
 function Import-JiumiExport {
     <# 读取导出包，返回各类记录数组与基本信息。 #>
     param(
@@ -489,6 +522,24 @@ function Import-JiumiExport {
     $extracted = ("$Path".Trim() -imatch '\.zip$')
     $dir = Expand-JiumiExport -Path $Path -Config $Config
     $raw = Join-Path $dir 'raw'
+
+    # 每张表统计时直接点名的列。加列不影响解析，缺列才报错。
+    $schemas = @{
+        'accesses.csv'       = @('time', 'op', 'uid', 'package', 'count', 'result')
+        'calls.csv'          = @('time', 'uid', 'process', 'interface', 'method', 'count', 'state')
+        'connections.csv'    = @('time', 'uid', 'protocol', 'address', 'port', 'sockets')
+        'dns.csv'            = @('time', 'uid', 'domain')
+        'process_starts.csv' = @('time', 'process')
+        'monitor_events.csv' = @('time', 'state', 'reason')
+        '../sessions.csv'    = @('start', 'covered_minutes', 'interruptions')
+    }
+    foreach ($name in $schemas.Keys) {
+        $csvPath = Join-Path $dir ($name -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $csvPath)) { continue }
+        $probe = @(Import-Csv -LiteralPath $csvPath -Encoding UTF8 -TotalCount 1)
+        if ($probe.Count -eq 0) { continue }
+        Test-CsvColumns -Path $name -Required $schemas[$name] -FirstRow $probe[0]
+    }
 
     $accesses = @()
     $calls = @()

@@ -25,8 +25,9 @@ $script:Failed = 0
 function Test-Assert {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
-        [Parameter(Mandatory = $true)]$Actual,
-        [Parameter(Mandatory = $true)]$Expected
+        # Actual 允许 $null（断言"返回空"的用例），比较时统一转成字符串。
+        [Parameter(Mandatory = $true)][AllowNull()]$Actual,
+        [Parameter(Mandatory = $true)][AllowNull()]$Expected
     )
     if ("$Actual" -eq "$Expected") {
         $script:Passed++
@@ -298,8 +299,32 @@ try { & (Join-Path (Join-Path $root 'scripts') 'Invoke-Export.ps1') -WaitSeconds
 Test-Assert -Name 'WaitSeconds 低于 2 被拒' -Actual ($errWait -like '*至少 2*') -Expected $true
 Remove-Item -LiteralPath $zipDir -Recurse -Force -ErrorAction SilentlyContinue
 if ($goodDir -and (Test-Path -LiteralPath $goodDir)) { Remove-Item -LiteralPath $goodDir -Recurse -Force -ErrorAction SilentlyContinue }
+
 Write-Host ''
-Write-Host '── 13. AppOps 文本解析 ───────────────────'
+Write-Host '── 13. 表头校验 ──────────────────────────'
+# 揪咪改表头（改列名/删列）时要在导入处报"哪张表缺哪列"，而不是 StrictMode 在统计深处抛找不到属性。
+$missingColMsg = ''
+try {
+    Import-JiumiExport -Path $sample -Config $config | Out-Null
+    # 直接构造一个缺列的对象走 Test-CsvColumns，不真去改样例文件。
+    $fakeRow = [pscustomobject]@{ time = '2026-12-14T10:00:00+08:00'; op = 'android:camera'; uid = '1'; package = 'a' }
+    Test-CsvColumns -Path 'accesses.csv' -Required @('count', 'result') -FirstRow $fakeRow -ErrorAction Stop
+} catch { $missingColMsg = "$($_.Exception.Message)" }
+Test-Assert -Name '缺列报错指明表与列' -Actual ($missingColMsg -like '*accesses.csv 缺少列 count, result*') -Expected $true
+Test-Assert -Name '缺列报错提版本对照' -Actual ($missingColMsg -like '*版本对照*') -Expected $true
+# 多出来的列无害：样例表头 + 一个假列也要能过。
+$extraOk = ''
+try {
+    $extraRow = [pscustomobject]@{ time = 't'; op = 'o'; uid = '1'; package = 'p'; count = '1'; result = '0'; future_column = 'x' }
+    Test-CsvColumns -Path 'accesses.csv' -Required @('count', 'result') -FirstRow $extraRow -ErrorAction Stop
+    $extraOk = 'ok'
+} catch { $extraOk = "$($_.Exception.Message)" }
+Test-Assert -Name '多列不报错' -Actual $extraOk -Expected 'ok'
+# 空表不校验（走各统计函数自己的判空）。
+Test-Assert -Name '空行对象不校验' -Actual (Test-CsvColumns -Path 'x.csv' -Required @('a') -FirstRow $null) -Expected ''
+
+Write-Host ''
+Write-Host '── 14. AppOps 文本解析 ───────────────────'
 . (Join-Path (Join-Path $root 'lib') 'device.ps1')
 $appops = ConvertFrom-AppOpsText -Lines @(
     'FINE_LOCATION: foreground',
@@ -316,7 +341,82 @@ Test-Assert -Name 'AppOps 带数字的 op 名' -Actual $appops['READ_VO2_MAX'].M
 Test-Assert -Name 'AppOps uid 级覆盖' -Actual $appops['Uid mode/COARSE_LOCATION'].Mode -Expected 'foreground'
 
 Write-Host ''
-Write-Host '── 14. 报告渲染 ──────────────────────────'
+Write-Host '── 15. 设备侧解析（桩 adb）────────────────'
+# device.ps1 的函数吃 adb 的文本输出，是纯解析。打桩假 Invoke-Adb 吐 fixture 行，
+# ROM 输出格式变了会在 CI 上先炸，而不是到了真机才炸。fixture 抄自真机输出。
+function New-AdbStub {
+    <#
+        假 Invoke-Adb：按子串匹配 adb 参数（'shell ' 之后的部分），命中就吐预置行。
+        匹配前把 cmd 里的单引号剥掉——device.ps1 传参走 ConvertTo-RemoteArg，
+        包名会带引号（'com.pkg.installed'），键里写不带引号的裸命令更省事。
+        用 [regex]::Escape + -match 而不是 -like：键里有 [ ] 时 -like 会把它当字符类。
+        SuppressMessage：$Responses 由返回的脚本块经 GetNewClosure 闭包捕获，分析器看不到；
+        $AdbPath/$Serial 桩本身用不上，但参数名要和 Invoke-Adb 的调用形状对齐。
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Responses 被内层脚本块闭包捕获；AdbPath/Serial 保持与 Invoke-Adb 调用形状一致')]
+    param([Parameter(Mandatory = $true)][hashtable]$Responses)
+    return {
+        param($AdbPath, $Serial, $Arguments)
+        $cmd = (($Arguments -join ' ') -replace "'", '')
+        foreach ($key in $Responses.Keys) {
+            if ($cmd -match [regex]::Escape("$key")) { return @($Responses[$key]) }
+        }
+        return @()
+    }.GetNewClosure()
+}
+
+# dumpsys package：enabled=/stopped= 都在这行；包不存在时没有这行。
+$savedInvokeAdb = ${function:Invoke-Adb}
+${function:Invoke-Adb} = New-AdbStub @{
+    'dumpsys package com.pkg.installed' = @(
+        '    pkgFlags=[ SYSTEM HAS_CODE ]',
+        '    User 0: ceDataInode=1234 installed=true hidden=false stopped=false enabled=3'
+    )
+    'dumpsys package com.pkg.stopped'   = @('    User 0: ceDataInode=1234 installed=true hidden=false stopped=true enabled=0')
+    'dumpsys package com.pkg.missing'   = @("error: package 'com.pkg.missing' not installed")
+    'am get-standby-bucket com.pkg.installed' = @('20')
+    'am get-standby-bucket com.pkg.missing'   = @('Error: unknown package: com.pkg.missing')
+    'cmd deviceidle whitelist'                = @('system,com.android.systemui,1000', 'user,com.tencent.mm,10350')
+    'pm list packages -d'                     = @('package:com.heytap.accessory', 'package:com.oplus.dmp')
+}
+Test-Assert -Name '设备：enabled=3 → 用户停用' -Actual (Get-PackageState -Package 'com.pkg.installed' -AdbPath 'stub' -Serial 'x').Enabled -Expected '用户停用'
+Test-Assert -Name '设备：stopped=false → 否' -Actual (Get-PackageState -Package 'com.pkg.installed' -AdbPath 'stub' -Serial 'x').Stopped -Expected $false
+Test-Assert -Name '设备：stopped=true → 是' -Actual (Get-PackageState -Package 'com.pkg.stopped' -AdbPath 'stub' -Serial 'x').Stopped -Expected $true
+$missing = Get-PackageState -Package 'com.pkg.missing' -AdbPath 'stub' -Serial 'x'
+Test-Assert -Name '设备：无 User 0 行 → 未安装' -Actual $missing.Installed -Expected $false
+Test-Assert -Name '设备：adb 报错 → 查询失败' -Actual $missing.Enabled -Expected '查询失败'
+Test-Assert -Name '设备：待机分组 20 → 常用' -Actual (Get-StandbyBucket -Package 'com.pkg.installed' -AdbPath 'stub' -Serial 'x').Name -Expected '常用 WORKING_SET'
+Test-Assert -Name '设备：未知包分组 → 查询失败' -Actual (Get-StandbyBucket -Package 'com.pkg.missing' -AdbPath 'stub' -Serial 'x').Name -Expected '查询失败'
+Test-Assert -Name '设备：Doze 白名单整段匹配' -Actual (Test-DozeWhitelisted -Package 'com.tencent.mm' -AdbPath 'stub' -Serial 'x') -Expected $true
+# com.tencent.mm 必须不命中 com.tencent.mm:push 这类前缀——白名单匹配靠逗号边界。
+Test-Assert -Name '设备：白名单不误命中前缀' -Actual (Test-DozeWhitelisted -Package 'com.tencent' -AdbPath 'stub' -Serial 'x') -Expected $false
+Test-Assert -Name '设备：停用包列表' -Actual ((Get-DisabledPackages -AdbPath 'stub' -Serial 'x') -join ',') -Expected 'com.heytap.accessory,com.oplus.dmp'
+${function:Invoke-Adb} = $savedInvokeAdb
+
+# 进程存活：ps -A 的 PID/NAME 两列；模式按字面匹配。
+$savedInvokeAdb2 = ${function:Invoke-Adb}
+${function:Invoke-Adb} = New-AdbStub @{
+    'ps -A -o PID,NAME' = @('1234  com.android.systemui', '5678  com.tencent.mm:push', '9012  com.android.chrome')
+}
+$alive = @(Test-ProcessAlive -Pattern 'tencent.mm' -AdbPath 'stub' -Serial 'x')
+Test-Assert -Name '设备：进程存活命中数' -Actual $alive.Count -Expected 1
+Test-Assert -Name '设备：进程名与 pid' -Actual ($alive[0].Name + ' ' + $alive[0].Pid) -Expected 'com.tencent.mm:push 5678'
+${function:Invoke-Adb} = $savedInvokeAdb2
+
+# Get-SettingValue："null" 和空都返回 $null，否则原样返回文本。
+$savedInvokeAdb3 = ${function:Invoke-Adb}
+${function:Invoke-Adb} = New-AdbStub @{
+    'settings get system show_network_speed' = @('0')
+    'settings get global wifi_scan_always_enabled' = @('null')
+    'settings get secure unset_key' = @('')
+}
+Test-Assert -Name '设备：设置值 0 原样返回' -Actual (Get-SettingValue -Namespace 'system' -Key 'show_network_speed' -AdbPath 'stub' -Serial 'x') -Expected '0'
+Test-Assert -Name '设备：null → $null' -Actual (Get-SettingValue -Namespace 'global' -Key 'wifi_scan_always_enabled' -AdbPath 'stub' -Serial 'x') -Expected $null
+Test-Assert -Name '设备：空输出 → $null' -Actual (Get-SettingValue -Namespace 'secure' -Key 'unset_key' -AdbPath 'stub' -Serial 'x') -Expected $null
+${function:Invoke-Adb} = $savedInvokeAdb3
+
+Write-Host ''
+Write-Host '── 16. 报告渲染 ──────────────────────────'
 $report = New-AnalysisReport -Export $export -Config $config
 $hasSections = @('调用量 Top 进程', '权限访问', '稳态轮询榜', '成对取样') | Where-Object { $report -like ("*" + $_ + "*") }
 Test-Assert -Name '报告小节数' -Actual @($hasSections).Count -Expected 4
