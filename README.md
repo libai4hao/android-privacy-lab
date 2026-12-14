@@ -31,8 +31,10 @@ android-privacy-lab/
 │  ├─ 方法论.md              三层模型、四口径、归因规则、A/B 约束
 │  ├─ ColorOS-权限边界.md    哪些写操作会被静默拒绝
 │  └─ 设备操作手册.md        UI 自动化与导出日志的踩坑清单
+├─ PSScriptAnalyzerSettings.psd1  静态检查基线（CI 与本地共用）
 ├─ samples/                  脱敏的最小导出样例（自检用）
 ├─ tests/SelfTest.ps1        离线自检，不依赖手机
+├─ .github/workflows/        CI：5.1 / 7 两遍自检 + 静态分析
 └─ out/                      报告输出目录（已 gitignore）
 ```
 
@@ -63,9 +65,18 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 .\tests\SelfTest.ps1
 ```
 
+窗口写法（`-Start` / `-End`，Analyze 与 AbTest 通用）：完整 ISO、`2026-12-14 21:45`、只写 `21:45` 都可以。
+
+- 只写时分时按**导出包自己的日期**补全，不是"今天"——隔天复盘昨天的数据不会落空。
+- 只写日期的 `-End` 含当天整天（右开边界落到次日 00:00）。
+- 两端都只写时分且结束早于开始，按跨零点处理。
+- 裁完为空直接报错并回显导出包实际范围，不会给一份只有表头的"全零报告"。
+
+`Invoke-Analyze` 只清理**自己**解压出来的临时目录；`Invoke-Export` 解出来的目录会保留，可以接着拿去做 A/B。
+
 ## 分析输出长什么样
 
-`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、监测启停（`raw/monitor_events.csv`）、重点关注接口、已知行为特征。三个开关会改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度、`-RateBasis covered` 用监测覆盖分钟当频率分母、`-Advise` 追加「可动作性」：只覆盖 `categories.psd1` 的 `KnownPollers`，没写 `Action` 的会标「暂无已验证的动作」，不推断未知进程。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度与 `sessions.csv` 的监测覆盖分钟数。
+`Invoke-Analyze.ps1` 的固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 把访问层挂到调用层）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、域名查询（`raw/dns.csv`）、进程拉起（`raw/process_starts.csv`）、监测启停（`raw/monitor_events.csv`）、重点关注接口、已知行为特征。三个开关会改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度、`-RateBasis covered` 用监测覆盖分钟当频率分母、`-Advise` 追加「可动作性」：只覆盖 `categories.psd1` 的 `KnownPollers`，没写 `Action` 的会标「暂无已验证的动作」，不推断未知进程。「已知行为特征」与「可动作性」都按包名基名做**全量**合计（`com.tencent.mm:push` 归到 `com.tencent.mm`），不受 `-TopN` 影响。数据不支持的小节不出（编号跟着实际输出走，不会跳号），报告抬头会写清记录跨度与 `sessions.csv` 的监测覆盖分钟数。
 
 两条判读规矩写在报告里，也写在 [方法论](docs/方法论.md)：
 
@@ -97,6 +108,7 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 - PowerShell 5.1 或 7.x（脚本统一 UTF-8 带 BOM，两种版本都能直接跑）
 - 一台开了 USB/无线调试的安卓机 + platform-tools
 - 手机上装好揪咪（导出用；分析本身不需要应用在线）
+- 静态检查用 `PSScriptAnalyzerSettings.psd1`（`Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1` 应为 0 条）；CI 在 GitHub Actions 上跑 5.1 / 7 两遍自检 + 这份基线
 
 ## 许可
 

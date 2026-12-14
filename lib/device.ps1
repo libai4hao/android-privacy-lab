@@ -27,10 +27,13 @@ function Get-PackageState {
         [Parameter(Mandatory = $true)][string]$Serial
     )
 
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "dumpsys package $Package")
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('dumpsys package ' + (ConvertTo-RemoteArg $Package)))
     $userLine = $lines | Where-Object { $_ -match 'User 0:.*enabled=' } | Select-Object -First 1
     if (-not $userLine) {
-        return [pscustomobject]@{ Package = $Package; Installed = $false; EnabledCode = $null; Enabled = '未安装或查询失败'; Stopped = $null }
+        # 「包里没这个包」和「adb 自己出错」要说清是哪种，否则用户会去重装一个没问题的应用。
+        $adbError = Test-AdbError -Lines $lines
+        $enabledText = if ($adbError) { '查询失败' } else { '未安装' }
+        return [pscustomobject]@{ Package = $Package; Installed = $false; EnabledCode = $null; Enabled = $enabledText; Stopped = $null; Error = "$adbError" }
     }
     $code = $null
     if ($userLine -match 'enabled=(\d+)') { $code = [int]$Matches[1] }
@@ -45,7 +48,7 @@ function Get-PackageState {
         4 { '用户启用' }
         default { "未知($code)" }
     }
-    return [pscustomobject]@{ Package = $Package; Installed = $true; EnabledCode = $code; Enabled = $enabledText; Stopped = $stopped }
+    return [pscustomobject]@{ Package = $Package; Installed = $true; EnabledCode = $code; Enabled = $enabledText; Stopped = $stopped; Error = '' }
 }
 
 function Get-DisabledPackages {
@@ -55,7 +58,13 @@ function Get-DisabledPackages {
         [Parameter(Mandatory = $true)][string]$Serial
     )
     $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'pm list packages -d')
-    return @($lines | Where-Object { $_ -match '^package:' } | ForEach-Object { $_.Substring(8).Trim() })
+    $packages = @($lines | Where-Object { $_ -match '^package:' } | ForEach-Object { $_.Substring(8).Trim() })
+    if ($packages.Count -eq 0) {
+        # 空列表有两种可能：真的没停用，或者 adb 报了错（"没有停用"是个会误导人的结论）。
+        $adbError = Test-AdbError -Lines $lines
+        if ($adbError) { throw ("读取已停用包失败：" + $adbError) }
+    }
+    return $packages
 }
 
 function Test-ProcessAlive {
@@ -80,13 +89,17 @@ function Get-StandbyBucket {
         [Parameter(Mandatory = $true)][string]$AdbPath,
         [Parameter(Mandatory = $true)][string]$Serial
     )
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "am get-standby-bucket $Package")
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('am get-standby-bucket ' + (ConvertTo-RemoteArg $Package)))
     $value = $null
     foreach ($line in $lines) {
         $trim = "$line".Trim()
         if ($trim -match '^\d+$') { $value = [int]$trim; break }
     }
-    if ($null -eq $value) { return [pscustomobject]@{ Package = $Package; Bucket = $null; Name = '读取失败' } }
+    if ($null -eq $value) {
+        $adbError = Test-AdbError -Lines $lines
+        $name = if ($adbError) { '查询失败' } else { '读取失败' }
+        return [pscustomobject]@{ Package = $Package; Bucket = $null; Name = $name }
+    }
     $name = if ($script:BucketNames.ContainsKey($value)) { $script:BucketNames[$value] } else { "未知($value)" }
     return [pscustomobject]@{ Package = $Package; Bucket = $value; Name = $name }
 }
@@ -99,7 +112,9 @@ function Test-DozeWhitelisted {
         [Parameter(Mandatory = $true)][string]$Serial
     )
     $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'cmd deviceidle whitelist')
-    $hit = @($lines | Where-Object { $_ -match [regex]::Escape($Package) })
+    # 输出形如 system,com.foo,1000 / user,com.foo.bar,10350：必须整段相等，否则 com.foo 会命中 com.foobar。
+    $pattern = '(^|,)' + [regex]::Escape($Package) + '(,|$)'
+    $hit = @($lines | Where-Object { "$_".Trim() -match $pattern })
     return ($hit.Count -gt 0)
 }
 
@@ -155,7 +170,7 @@ function Get-AppOpsSnapshot {
         [Parameter(Mandatory = $true)][string]$AdbPath,
         [Parameter(Mandatory = $true)][string]$Serial
     )
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "appops get $Package")
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('appops get ' + (ConvertTo-RemoteArg $Package)))
     return (ConvertFrom-AppOpsText -Lines $lines)
 }
 
@@ -167,7 +182,7 @@ function Get-SettingValue {
         [Parameter(Mandatory = $true)][string]$AdbPath,
         [Parameter(Mandatory = $true)][string]$Serial
     )
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "settings get $Namespace $Key")
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('settings get ' + $Namespace + ' ' + (ConvertTo-RemoteArg $Key)))
     $value = ($lines | Select-Object -First 1)
     if ("$value".Trim() -eq 'null' -or [string]::IsNullOrWhiteSpace("$value")) { return $null }
     return "$value".Trim()
@@ -212,14 +227,22 @@ function New-DeviceReport {
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine('| 包名 | 安装 | 启用状态 | stopped | 待机分组 | Doze 白名单 |')
         [void]$sb.AppendLine('| --- | --- | --- | --- | --- | --- |')
+        $queryErrors = @()
         foreach ($pkg in $Packages) {
             $state = Get-PackageState -Package $pkg -AdbPath $AdbPath -Serial $Serial
             $bucket = Get-StandbyBucket -Package $pkg -AdbPath $AdbPath -Serial $Serial
             $white = Test-DozeWhitelisted -Package $pkg -AdbPath $AdbPath -Serial $Serial
             $stoppedText = if ($null -eq $state.Stopped) { '-' } elseif ($state.Stopped) { '是' } else { '否' }
+            if ("$($state.Error)") { $queryErrors += ('`' + $pkg + '`：' + $state.Error) }
             [void]$sb.AppendLine('| `' + $pkg + '` | ' + $(if ($state.Installed) { '是' } else { '否' }) + ' | ' + $state.Enabled + ' | ' + $stoppedText + ' | ' + $bucket.Name + ' | ' + $(if ($white) { '在白名单' } else { '否' }) + ' |')
         }
         [void]$sb.AppendLine('')
+        if ($queryErrors.Count -gt 0) {
+            [void]$sb.AppendLine('查询报错（不是"未安装"，是 adb 这条命令没跑通）：')
+            [void]$sb.AppendLine('')
+            foreach ($err in $queryErrors) { [void]$sb.AppendLine('- ' + $err) }
+            [void]$sb.AppendLine('')
+        }
         [void]$sb.AppendLine('> 关键提醒：`enabled=3`（用户停用）只阻止**新的启动**，不会杀掉已经在跑的进程。停用后必须再查一次进程是否真的退出。')
         [void]$sb.AppendLine('')
     }

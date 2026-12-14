@@ -47,14 +47,36 @@ Test-Assert -Name 'op 敏感性：camera' -Actual (Resolve-OpCategory -Op 'andro
 
 Write-Host ''
 Write-Host '── 2. 时间解析 ───────────────────────────'
-Test-Assert -Name 'ISO 带时区' -Actual (Normalize-TimeKey -Value '2026-12-14T21:45:12+08:00') -Expected '2026-12-14T21:45:12'
-Test-Assert -Name '日期+时分' -Actual (Normalize-TimeKey -Value '2026-12-14 21:45') -Expected '2026-12-14T21:45:00'
-Test-Assert -Name '只给时分' -Actual (Normalize-TimeKey -Value '21:45').Substring(11) -Expected '21:45:00'
+Test-Assert -Name 'ISO 带时区' -Actual (ConvertTo-TimeKey -Value '2026-12-14T21:45:12+08:00') -Expected '2026-12-14T21:45:12'
+Test-Assert -Name '日期+时分' -Actual (ConvertTo-TimeKey -Value '2026-12-14 21:45') -Expected '2026-12-14T21:45:00'
+Test-Assert -Name '只给时分' -Actual (ConvertTo-TimeKey -Value '21:45').Substring(11) -Expected '21:45:00'
+Test-Assert -Name '单位数小时补零' -Actual (ConvertTo-TimeKey -Value '9:05' -Anchor ([datetime]'2026-12-14')).Substring(11) -Expected '09:05:00'
+
+# 只写时分时按导出包日期补全，而不是"今天"——否则隔天再跑，窗口会落到错误的一天。
+$fakeExport = [pscustomobject]@{ FirstTime = '2026-12-14T10:00:00+08:00'; LastTime = '2026-12-14T10:04:30+08:00' }
+$win = Resolve-TimeWindow -Start '10:00' -End '10:02' -Export $fakeExport
+Test-Assert -Name '时分按导出包日期补' -Actual $win.Start -Expected '2026-12-14T10:00:00'
+Test-Assert -Name '时分结束点' -Actual $win.End -Expected '2026-12-14T10:02:00'
+
+$nightExport = [pscustomobject]@{ FirstTime = '2026-12-14T23:40:00+08:00'; LastTime = '2026-12-15T00:20:00+08:00' }
+$winNight = Resolve-TimeWindow -Start '23:50' -End '00:10' -Export $nightExport
+Test-Assert -Name '跨零点窗口起点' -Actual $winNight.Start -Expected '2026-12-14T23:50:00'
+Test-Assert -Name '跨零点窗口终点' -Actual $winNight.End -Expected '2026-12-15T00:10:00'
+
+# 导出包跨到次日、窗口写在凌晨：先按开始日补，落空后自动挪到次日。
+$lateExport = [pscustomobject]@{ FirstTime = '2026-12-14T21:00:00+08:00'; LastTime = '2026-12-15T03:00:00+08:00' }
+$winLate = Resolve-TimeWindow -Start '01:00' -End '02:00' -Export $lateExport
+Test-Assert -Name '凌晨窗口落到次日' -Actual $winLate.Start -Expected '2026-12-15T01:00:00'
+
+# 只写日期的 -End 按"含当天整天"：右开边界推到次日 00:00。
+$winDay = Resolve-TimeWindow -Start '2026-12-14' -End '2026-12-14' -Export $fakeExport
+Test-Assert -Name '只写日期的 End 含当天' -Actual $winDay.End -Expected '2026-12-15T00:00:00'
 
 Write-Host ''
 Write-Host '── 3. 导出读取 ───────────────────────────'
 $sample = Join-Path (Join-Path $root 'samples') 'mini-export'
 $export = Import-JiumiExport -Path $sample -Config $config
+Test-Assert -Name '目录导入不标记 Extracted' -Actual $export.Extracted -Expected $false
 Test-Assert -Name 'calls 行数' -Actual $export.Calls.Count -Expected 20
 Test-Assert -Name 'accesses 行数' -Actual $export.Accesses.Count -Expected 4
 Test-Assert -Name 'connections 行数' -Actual $export.Connections.Count -Expected 2
@@ -91,7 +113,7 @@ Test-Assert -Name '微信主要类别' -Actual $mmRow.TopCategory -Expected '使
 
 Write-Host ''
 Write-Host '── 5. 域名与拉起 ─────────────────────────'
-$dns = @(Get-DnsBreakdown -Export $export -Config $config)
+$dns = @(Get-DnsBreakdown -Export $export)
 Test-Assert -Name '域名条数' -Actual $dns.Count -Expected 3
 Test-Assert -Name '域名榜首' -Actual $dns[0].Domain -Expected 'connectivitycheck.gstatic.com'
 Test-Assert -Name '域名归属包名' -Actual (($dns | Where-Object { $_.Domain -eq 'rmonitor.qq.com' }).Package) -Expected 'com.tencent.mm'
@@ -104,38 +126,40 @@ Write-Host '── 6. 轮询与配对 ──────────────
 $polling = Get-PollingCandidates -Export $export -Config $config
 Test-Assert -Name '轮询来源数' -Actual $polling.Count -Expected 4
 
-$pairs = @(Get-PairedSources -Export $export -Config $config -MinRows 3)
+$pairs = @(Get-PairedSources -Export $export -MinRows 3)
 Test-Assert -Name '成对来源数' -Actual $pairs.Count -Expected 1
 Test-Assert -Name '成对一致率' -Actual $pairs[0].MatchPct -Expected 100
-Test-Assert -Name '阈值可收紧到无结果' -Actual @(Get-PairedSources -Export $export -Config $config -MinRows 3 -MinMatchRatio 1.01).Count -Expected 0
+Test-Assert -Name '阈值可收紧到无结果' -Actual @(Get-PairedSources -Export $export -MinRows 3 -MinMatchRatio 1.01).Count -Expected 0
 
 Write-Host ''
 Write-Host '── 7. A/B 对照 ───────────────────────────'
-$ab = Compare-LabWindows -Export $export -Config $config `
+$ab = Compare-LabWindows -Export $export `
     -AStart '2026-12-14T10:00:00' -AEnd '2026-12-14T10:02:00' `
     -BStart '2026-12-14T10:02:00' -BEnd '2026-12-14T10:04:00' -Top 5
 Test-Assert -Name 'A 窗口分钟数' -Actual $ab.Summary.MinutesA -Expected 2
 Test-Assert -Name 'A 窗口总数' -Actual $ab.Summary.TotalA -Expected 26
 Test-Assert -Name 'B 窗口总数' -Actual $ab.Summary.TotalB -Expected 26
 
-$abAcc = Compare-LabWindows -Export $export -Config $config -Layer accesses `
+$abAcc = Compare-LabWindows -Export $export -Layer accesses `
     -AStart '2026-12-14T10:00:00' -AEnd '2026-12-14T10:02:00' `
     -BStart '2026-12-14T10:02:00' -BEnd '2026-12-14T10:04:00' -Top 5
 Test-Assert -Name '访问层 A 窗口总数' -Actual $abAcc.Summary.TotalA -Expected 2
 Test-Assert -Name '访问层 B 窗口总数' -Actual $abAcc.Summary.TotalB -Expected 8
 $abAccText = Format-AbReport -Result $abAcc -LabelA '改前' -LabelB '改后'
 Test-Assert -Name '访问层报告表头用包名' -Actual ($abAccText -like '*| 包名 | op |*') -Expected $true
+# 窗口实际落点必须写进报告：只给时分时更容易落错天，肉眼要能一眼发现。
+Test-Assert -Name 'AB 报告写出窗口落点' -Actual ((Format-AbReport -Result $ab -LabelA '改前' -LabelB '改后') -like '*2026-12-14 10:00 → 2026-12-14 10:02*') -Expected $true
 
 Write-Host ''
-Write-Host '── 6. 窗口折算 ───────────────────────────'
+Write-Host '── 8. 窗口折算 ───────────────────────────'
 $clipped = Select-ExportWindow -Export $export -Start '2026-12-14T10:00:00' -End '2026-12-14T10:02:00'
 $clippedRange = Get-ObservationRange -Export $clipped
 Test-Assert -Name '裁剪后覆盖分钟按比例' -Actual $clippedRange.CoveredMinutes -Expected 1.6
 Test-Assert -Name '裁剪后中断数按比例' -Actual $clippedRange.Interruptions -Expected 0
 
 Write-Host ''
-Write-Host '── 8. 连接层 ─────────────────────────────'
-$abConn = Compare-LabWindows -Export $export -Config $config -Layer connections `
+Write-Host '── 9. 连接层 ─────────────────────────────'
+$abConn = Compare-LabWindows -Export $export -Layer connections `
     -AStart '2026-12-14T10:00:00' -AEnd '2026-12-14T10:02:00' `
     -BStart '2026-12-14T10:02:00' -BEnd '2026-12-14T10:04:00' -Top 5
 Test-Assert -Name '连接层 A 窗口 sockets' -Actual $abConn.Summary.TotalA -Expected 2
@@ -143,7 +167,7 @@ Test-Assert -Name '连接层 B 窗口 sockets' -Actual $abConn.Summary.TotalB -E
 Test-Assert -Name '连接层报告表头用目标' -Actual ((Format-AbReport -Result $abConn -LabelA '改前' -LabelB '改后') -like '*| uid | 目标 |*') -Expected $true
 
 Write-Host ''
-Write-Host '── 9. 报告可选小节 ───────────────────────'
+Write-Host '── 10. 报告可选小节 ───────────────────────'
 $full = New-AnalysisReport -Export $export -Config $config -Advise
 Test-Assert -Name '监测启停小节' -Actual ($full -like '*监测启停*') -Expected $true
 Test-Assert -Name '建议小节' -Actual ($full -like '*可动作性*') -Expected $true
@@ -151,12 +175,16 @@ $noAdvise = New-AnalysisReport -Export $export -Config $config
 Test-Assert -Name '不加 -Advise 不出建议' -Actual ($noAdvise -like '*可动作性*') -Expected $false
 Test-Assert -Name 'Advise 归并子进程后缀' -Actual ($full -like '*| com.tencent.mm |*') -Expected $true
 
+# 已知行为特征按基名全量统计，不该因为 -TopN 变小而漏条目（可动作性小节同理）。
+$tiny = New-AnalysisReport -Export $export -Config $config -TopN 1
+Test-Assert -Name '已知行为特征不受 TopN 限制' -Actual ($tiny -like '*- **com.heytap.accessory**（*') -Expected $true
+
 $pollCovered = @(Get-PollingCandidates -Export $export -Config $config -Basis covered)
 Test-Assert -Name '按覆盖分钟算频率' -Actual ($pollCovered[0].PerMinute) -Expected 5
 Test-Assert -Name '换口径后口径标注' -Actual ($full -like '*记录首尾跨度*') -Expected $true
 
 Write-Host ''
-Write-Host '── 12. 脚本层参数守卫 ─────────────────────'
+Write-Host '── 11. 脚本层参数守卫 ─────────────────────'
 # 单值参数多给一个值时要直接报错，不能静默取第一个；且报错发生在读导出包之前。
 $analyzeScript = Join-Path (Join-Path $root 'scripts') 'Invoke-Analyze.ps1'
 $abScript = Join-Path (Join-Path $root 'scripts') 'Invoke-AbTest.ps1'
@@ -180,8 +208,44 @@ $errTap = ''
 try { & (Join-Path (Join-Path $root 'scripts') 'Invoke-UiTap.ps1') -TapX 540 -ErrorAction Stop } catch { $errTap = "$($_.Exception.Message)" }
 Test-Assert -Name '缺 -TapY 时拒绝执行' -Actual ($errTap -like '*必须同时给*') -Expected $true
 
+# keyevent 一旦是自由文本，就等于把手机 shell 交给调用方：只允许编号或全大写名称。
+$errKey = ''
+try { & (Join-Path (Join-Path $root 'scripts') 'Invoke-UiTap.ps1') -Key '4; reboot' -ErrorAction Stop } catch { $errKey = "$($_.Exception.Message)" }
+Test-Assert -Name 'Key 注入被拒' -Actual ($errKey -like '*只接受*') -Expected $true
+Test-Assert -Name '远端参数单引号转义' -Actual (ConvertTo-RemoteArg "a b&c'd") -Expected "'a b&c'\''d'"
+
+# 两窗口全零 = 窗口落错天，必须报错而不是给 0 → 0 的报告。
+$errAbZero = ''
+try {
+    & $abScript -Export $sample -WindowAStart '2027-01-01T00:00:00' -WindowAEnd '2027-01-01T00:10:00' `
+        -WindowBStart '2027-01-01T00:10:00' -WindowBEnd '2027-01-01T00:20:00' -ErrorAction Stop 6>$null | Out-Null
+} catch { $errAbZero = "$($_.Exception.Message)" }
+Test-Assert -Name '两窗口全零报错' -Actual ($errAbZero -like '*两个窗口都没有记录*') -Expected $true
+
+$errEmpty = ''
+try {
+    & $analyzeScript -Export $sample -Start '2027-01-01T00:00:00' -End '2027-01-02T00:00:00' -ErrorAction Stop 6>$null | Out-Null
+} catch { $errEmpty = "$($_.Exception.Message)" }
+Test-Assert -Name '空窗口直接报错' -Actual ($errEmpty -like '*窗口内没有任何记录*') -Expected $true
+
+# 回归：分析别人（Invoke-Export）解好的目录时，收尾不许删它，否则下一步 AbTest 找不到数据。
+$keepDir = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-keep-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $keepDir -Force | Out-Null
+$keepZip = Join-Path $keepDir 'jiumi-keep.zip'
+Compress-Archive -Path (Join-Path (Join-Path (Join-Path $root 'samples') 'mini-export') '*') -DestinationPath $keepZip -Force
+$expanded = Expand-JiumiExport -Path $keepZip -Config $config
+$zipExport = Import-JiumiExport -Path $keepZip -Config $config
+Test-Assert -Name 'zip 导入标记 Extracted' -Actual $zipExport.Extracted -Expected $true
+$keepReport = Join-Path $keepDir 'report.md'
+& $analyzeScript -Export $expanded -Out $keepReport -ErrorAction Stop 6>$null | Out-Null
+Test-Assert -Name '分析外部目录后不删除' -Actual (Test-Path -LiteralPath $expanded) -Expected $true
+Test-Assert -Name '外部目录照样出报告' -Actual (Test-Path -LiteralPath $keepReport) -Expected $true
+Remove-Item -LiteralPath $expanded -Recurse -Force -ErrorAction SilentlyContinue
+if ($zipExport.Directory -ne $expanded) { Remove-Item -LiteralPath $zipExport.Directory -Recurse -Force -ErrorAction SilentlyContinue }
+Remove-Item -LiteralPath $keepDir -Recurse -Force -ErrorAction SilentlyContinue
+
 Write-Host ''
-Write-Host '── 13. 坏包与解压提示 ─────────────────────'
+Write-Host '── 12. 坏包与解压提示 ─────────────────────'
 $zipDir = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-zip-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $zipDir -Force | Out-Null
 $badZip = Join-Path $zipDir 'broken.zip'
@@ -189,9 +253,12 @@ $bytes = New-Object byte[] 2048
 (New-Object System.Random 7).NextBytes($bytes)
 [System.IO.File]::WriteAllBytes($badZip, $bytes)
 $badMsg = ''
+$workDirCountBefore = @(Get-ChildItem (Get-WorkDirectory -Config $config) -Directory -ErrorAction SilentlyContinue).Count
 try { Expand-JiumiExport -Path $badZip -Config $config -ErrorAction Stop | Out-Null } catch { $badMsg = "$($_.Exception.Message)" }
+$workDirCountAfter = @(Get-ChildItem (Get-WorkDirectory -Config $config) -Directory -ErrorAction SilentlyContinue).Count
 Test-Assert -Name '坏包指向截断原因' -Actual ($badMsg -like '*缺了结尾*') -Expected $true
 Test-Assert -Name '坏包不再一概断言截断' -Actual ($badMsg -like '*这不是包损坏导致的*') -Expected $false
+Test-Assert -Name '坏包不留下空目录' -Actual ($workDirCountAfter -eq $workDirCountBefore) -Expected $true
 
 $goodZip = Join-Path $zipDir 'good.zip'
 Compress-Archive -Path (Join-Path (Join-Path (Join-Path $root 'samples') 'mini-export') '*') -DestinationPath $goodZip -Force
@@ -203,7 +270,7 @@ Test-Assert -Name 'WaitSeconds 低于 2 被拒' -Actual ($errWait -like '*至少
 Remove-Item -LiteralPath $zipDir -Recurse -Force -ErrorAction SilentlyContinue
 if ($goodDir -and (Test-Path -LiteralPath $goodDir)) { Remove-Item -LiteralPath $goodDir -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host ''
-Write-Host '── 10. AppOps 文本解析 ───────────────────'
+Write-Host '── 13. AppOps 文本解析 ───────────────────'
 . (Join-Path (Join-Path $root 'lib') 'device.ps1')
 $appops = ConvertFrom-AppOpsText -Lines @(
     'FINE_LOCATION: foreground',
@@ -220,7 +287,7 @@ Test-Assert -Name 'AppOps 带数字的 op 名' -Actual $appops['READ_VO2_MAX'].M
 Test-Assert -Name 'AppOps uid 级覆盖' -Actual $appops['Uid mode/COARSE_LOCATION'].Mode -Expected 'foreground'
 
 Write-Host ''
-Write-Host '── 11. 报告渲染 ──────────────────────────'
+Write-Host '── 14. 报告渲染 ──────────────────────────'
 $report = New-AnalysisReport -Export $export -Config $config
 $hasSections = @('调用量 Top 进程', '权限访问', '稳态轮询榜', '成对取样') | Where-Object { $report -like ("*" + $_ + "*") }
 Test-Assert -Name '报告小节数' -Actual @($hasSections).Count -Expected 4

@@ -70,9 +70,15 @@ $basis = $basisParts[0]
 if (@('span', 'covered') -notcontains $basis) { throw ("-RateBasis 只支持 span / covered，收到：$RateBasis") }
 
 $data = Import-JiumiExport -Path $Export -Config $config
+$fullRange = if ($data.FirstTime) { "$($data.FirstTime) → $($data.LastTime)" } else { '（包里一条记录也没有）' }
 if ($Start -or $End) {
     $data = Select-ExportWindow -Export $data -Start $Start -End $End
-    Write-LabNote ('已裁剪到窗口：' + $data.FirstTime + ' → ' + $data.LastTime)
+    Write-LabNote ('已裁剪到窗口：' + (Format-WindowSpan -Start $data.WindowStart -End $data.WindowEnd) + '（窗口内数据 ' + $data.FirstTime + ' → ' + $data.LastTime + '）')
+}
+
+# 裁完为空就直接失败：出一份只有表头的空报告，会被当成"这段时间很干净"。
+if ($data.Calls.Count -eq 0 -and $data.Accesses.Count -eq 0 -and $data.Connections.Count -eq 0) {
+    throw ("窗口内没有任何记录。导出包实际范围：" + $fullRange + '。检查 -Start/-End 是否落在该范围内；只写时分时按导出包开始那天的日期补全（跨天请写完整日期）。')
 }
 
 if (-not $Out) {
@@ -88,11 +94,14 @@ foreach ($by in $extra) {
 $report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra -RateBasis $basis -PairMinRows $PairMinRows -PairMinRatio $PairMinRatio -Advise:$Advise
 Write-Host $report
 
-if (-not $config.Settings.KeepWorkDir) {
-    # 只清自己解出来的临时目录，不动用户指定的路径。
+if (-not $config.Settings.KeepWorkDir -and $data.Extracted) {
+    # 只清自己（传 zip 时）解出来的临时目录。传目录说明是 Invoke-Export 准备好的工作区，
+    # 删了会让「下一步跑 AbTest」直接找不到数据。
     $work = Get-WorkDirectory -Config $config
     if ($data.Directory.StartsWith($work, [System.StringComparison]::OrdinalIgnoreCase) -and $data.Directory -ne $work) {
         Remove-Item -LiteralPath $data.Directory -Recurse -Force -ErrorAction SilentlyContinue
         Write-LabNote ("已清理临时解压目录 " + $data.Directory)
     }
+} elseif (-not $config.Settings.KeepWorkDir) {
+    Write-LabNote ('保留 ' + $data.Directory + '（这是外部传入的目录，不自动清理）')
 }

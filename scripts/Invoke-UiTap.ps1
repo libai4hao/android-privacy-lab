@@ -72,6 +72,11 @@ if ($PSCmdlet.ParameterSetName -eq 'Tap') {
     if ($PSBoundParameters.ContainsKey('TapX') -ne $PSBoundParameters.ContainsKey('TapY')) { throw '-TapX 与 -TapY 必须同时给。' }
 }
 
+# keyevent 只接受编号或全大写名称：放任它是一条能带空格、分号的自由文本，等于把手机 shell 交给调用方。
+if ($PSCmdlet.ParameterSetName -eq 'Key') {
+    if ("$Key" -notmatch '^(\d{1,3}|[A-Z][A-Z0-9_]*)$') { throw ("-Key 只接受 1~3 位编号或全大写名称（如 4、KEYCODE_BACK），收到：" + $Key) }
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path (Join-Path $root 'lib') 'common.ps1')
 
@@ -84,10 +89,10 @@ function Get-UiSnapshot {
     param([string]$AdbPath, [string]$Serial)
 
     $remote = '/sdcard/lab-uitap.xml'
-    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "uiautomator dump $remote") | Out-Null
+    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('uiautomator dump ' + $remote)) | Out-Null
     $local = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-uitap-' + [guid]::NewGuid().ToString('N') + '.xml')
     & $AdbPath -s $Serial pull $remote $local | Out-Null
-    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "rm -f $remote") | Out-Null
+    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('rm -f ' + $remote)) | Out-Null
 
     if (-not (Test-Path -LiteralPath $local)) { throw 'uiautomator dump 失败（界面可能是纯 SurfaceView 或处于动画中）' }
     $xml = [xml](Get-Content -LiteralPath $local -Raw -Encoding UTF8)
@@ -129,7 +134,8 @@ switch ($PSCmdlet.ParameterSetName) {
         $target = $hits[$Index]
 
         $center = Get-NodeCenter -Bounds $target.bounds
-        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "input tap $($center.X) $($center.Y)") | Out-Null
+        if (-not $center) { throw ("控件 bounds 解析失败（" + $target.bounds + "），不敢盲点。") }
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input tap ' + $center.X + ' ' + $center.Y)) | Out-Null
         Start-Sleep -Seconds 1
 
         if ($Clear -gt 0) {
@@ -141,16 +147,17 @@ switch ($PSCmdlet.ParameterSetName) {
         if ($Type) {
             if ($Type -match '[^\x20-\x7E]') { throw 'input text 只支持 ASCII，中文请改用 -Text 点已有控件' }
             if ($Type -match '\.') { Write-Warning 'input text 会吞掉点号，输入后请用 -List 回读确认' }
-            Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "input text $Type") | Out-Null
+            # 单引号包裹：空格、&、;、$ 这些字符否则会被手机上的 sh 当成命令分隔符。
+            Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input text ' + (ConvertTo-RemoteArg $Type))) | Out-Null
         }
         Start-Sleep -Seconds $Wait
     }
     'Tap' {
-        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "input tap $TapX $TapY") | Out-Null
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input tap ' + $TapX + ' ' + $TapY)) | Out-Null
         Start-Sleep -Seconds $Wait
     }
     'Key' {
-        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "input keyevent $Key") | Out-Null
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input keyevent ' + $Key)) | Out-Null
         Start-Sleep -Seconds $Wait
     }
     'Swipe' {

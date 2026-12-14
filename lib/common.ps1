@@ -101,6 +101,37 @@ function Invoke-Adb {
     return @($out | ForEach-Object { "$_" })
 }
 
+function Test-AdbError {
+    <# 从 adb 的混合输出里认出真正的错误行——过滤掉 toybox 常见的 WARNING 噪声。 #>
+    param([AllowEmptyCollection()][string[]]$Lines)
+    $hit = @($Lines | Where-Object {
+            "$_" -match '^\s*adb:\s*error' -or
+            "$_" -match '^\s*error:' -or
+            "$_" -match 'no devices/emulators found' -or
+            "$_" -match 'device (offline|unauthorized)'
+        })
+    return ($hit | Select-Object -First 1)
+}
+
+function Format-WindowSpan {
+    <# 19 位时间键 → 「2026-12-14 21:45 → 22:02」，让报告里能直接看到窗口落在哪天。 #>
+    param([string]$Start, [string]$End)
+    if (-not $Start -or -not $End) { return '（未解析出）' }
+    $s = if ($Start.Length -ge 16) { $Start.Substring(0, 16).Replace('T', ' ') } else { $Start }
+    $e = if ($End.Length -ge 16) { $End.Substring(0, 16).Replace('T', ' ') } else { $End }
+    return ($s + ' → ' + $e)
+}
+
+function ConvertTo-RemoteArg {
+    <#
+        把任意字符串变成 adb shell 里安全的单参数：外层单引号，内部的单引号按 '\'' 转义。
+        不做这一步时，带空格或 & ; $ 的值会被手机上的 sh 拆开、甚至当成第二条命令执行。
+    #>
+    param([AllowEmptyString()][string]$Value)
+    $text = "$Value"
+    return "'" + ($text -replace "'", "'\''") + "'"
+}
+
 function Find-SubstringMatch {
     <# 返回第一个与 $Value 命中的规则（规则的 Match 为通配符片段数组，逐段做 -like）。 #>
     param(
@@ -153,25 +184,111 @@ function Resolve-StateName {
     return $State
 }
 
-function Normalize-TimeKey {
-    <# 把 2026-12-14T21:45:12+08:00 / 2026-12-14 21:45 / 21:45 统一成可比较的 yyyy-MM-ddTHH:mm:ss 前缀。 #>
-    param([Parameter(Mandatory = $true)][string]$Value)
+function Format-Clock {
+    <# 时分秒补零成 HH:mm:ss：9:5 这种手写值也能和系统导出的时间串按字符串比较。 #>
+    param(
+        [Parameter(Mandatory = $true)][int]$Hour,
+        [Parameter(Mandatory = $true)][int]$Minute,
+        [int]$Second = 0
+    )
+    return ('{0:D2}:{1:D2}:{2:D2}' -f $Hour, $Minute, $Second)
+}
+
+function ConvertTo-TimeKey {
+    <#
+        把 2026-12-14T21:45:12+08:00 / 2026-12-14 21:45 / 9:45 统一成可比较的 yyyy-MM-ddTHH:mm:ss 前缀。
+        只给时分时用 -Anchor 的日期补全（默认今天）。调用方应传导出包自己的日期，
+        否则隔天再跑会把窗口落到今天、静默得到一份全零的报告。
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Value,
+        [datetime]$Anchor = [datetime]::MinValue
+    )
 
     $v = $Value.Trim()
-    # 只给时间（HH:mm 或 HH:mm:ss）时，补今天日期。
-    if ($v -match '^\d{1,2}:\d{2}(:\d{2})?$') {
-        if ($v.Length -eq 5) { $v = "${v}:00" }
-        return ((Get-Date).ToString('yyyy-MM-dd') + 'T' + $v)
+    if ($Anchor -eq [datetime]::MinValue) { $Anchor = Get-Date }
+
+    $date = $null
+    $hour = 0
+    $minute = 0
+    $second = 0
+
+    if ($v -match '^(\d{1,2}):(\d{2})(?::(\d{2}))?$') {
+        $date = $Anchor.ToString('yyyy-MM-dd')
+        $hour = [int]$Matches[1]
+        $minute = [int]$Matches[2]
+        if ($Matches[3]) { $second = [int]$Matches[3] }
+    } elseif ($v -match '^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?') {
+        $date = $Matches[1] + '-' + $Matches[2] + '-' + $Matches[3]
+        $hour = [int]$Matches[4]
+        $minute = [int]$Matches[5]
+        if ($Matches[6]) { $second = [int]$Matches[6] }
+    } elseif ($v.Length -ge 19) {
+        return $v.Substring(0, 19)
+    } else {
+        return $v
     }
-    # 2026-12-14 21:45(:ss)?  → 2026-12-14T21:45(:ss)
-    if ($v -match '^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}:\d{2})(:\d{2})?') {
-        $date = $Matches[1]
-        $clock = $Matches[2]
-        $sec = if ($Matches[3]) { $Matches[3] } else { ':00' }
-        return ($date + 'T' + $clock + $sec)
+
+    return ($date + 'T' + (Format-Clock -Hour $hour -Minute $minute -Second $second))
+}
+
+function Resolve-TimeWindow {
+    <#
+        把用户写的 -Start/-End 落到具体时间点，返回 Start / End 两个 19 位键（可为 $null）。
+        规则：
+          · 只写时分（21:45）→ 用导出包开始那天的日期补全，不是"今天"。
+          · 只写日期（2026-12-14）→ 作为 -End 时含当天整天（右开边界落到次日 00:00）。
+          · 两端都只写时分且结束早于开始 → 视为跨零点（结束补次日）。
+          · 补全后整个窗口落在导出范围之外 → 再试次日，避免夜里测跨零点的窗口被误判为空。
+    #>
+    param(
+        [string]$Start,
+        [string]$End,
+        $Export
+    )
+
+    $first = $null
+    $last = $null
+    if ($Export) {
+        if ("$($Export.FirstTime)") { try { $first = [datetime]::Parse("$($Export.FirstTime)") } catch { $first = $null } }
+        if ("$($Export.LastTime)") { try { $last = [datetime]::Parse("$($Export.LastTime)") } catch { $last = $null } }
     }
-    if ($v.Length -ge 19) { return $v.Substring(0, 19) }
-    return $v
+
+    $hasClockOnly = $false
+    foreach ($v in @($Start, $End)) {
+        if ($v -and ("$v".Trim() -match '^\d{1,2}:\d{2}(:\d{2})?$')) { $hasClockOnly = $true }
+    }
+
+    $baseAnchor = if ($first) { $first.Date } else { (Get-Date).Date }
+    $anchors = @($baseAnchor)
+    if ($hasClockOnly) { $anchors += $baseAnchor.AddDays(1) }
+
+    $chosen = [pscustomobject]@{ Start = $null; End = $null }
+    foreach ($anchor in $anchors) {
+        $startKey = $null
+        $endKey = $null
+        if ($Start) { $startKey = ConvertTo-TimeKey -Value $Start -Anchor $anchor }
+        if ($End) {
+            if ("$End".Trim() -match '^\d{4}-\d{2}-\d{2}$') {
+                # 只写日期的 End 按"含当天整天"处理：右开边界推到次日 00:00。
+                $endKey = ([datetime]::Parse("$End".Trim())).AddDays(1).ToString('yyyy-MM-ddTHH:mm:ss')
+            } else {
+                $endKey = ConvertTo-TimeKey -Value $End -Anchor $anchor
+                if ($startKey -and ([datetime]::Parse($endKey) -le [datetime]::Parse($startKey))) {
+                    # 两端只写时分且结束早于开始 → 跨零点。
+                    $endKey = ConvertTo-TimeKey -Value $End -Anchor $anchor.AddDays(1)
+                }
+            }
+        }
+
+        $chosen = [pscustomobject]@{ Start = $startKey; End = $endKey }
+
+        if (-not $first -or -not $last) { break }
+        $probeStart = if ($startKey) { [datetime]::Parse($startKey) } else { $first }
+        $probeEnd = if ($endKey) { [datetime]::Parse($endKey) } else { $last }
+        if ($probeEnd -gt $first -and $probeStart -lt $last) { break }
+    }
+    return $chosen
 }
 
 function Select-TimeWindow {
@@ -181,8 +298,8 @@ function Select-TimeWindow {
         [string]$Start,
         [string]$End
     )
-    $startKey = if ($Start) { Normalize-TimeKey -Value $Start } else { $null }
-    $endKey = if ($End) { Normalize-TimeKey -Value $End } else { $null }
+    $startKey = if ($Start) { ConvertTo-TimeKey -Value $Start } else { $null }
+    $endKey = if ($End) { ConvertTo-TimeKey -Value $End } else { $null }
 
     return @($Rows | Where-Object {
         $key = $null
@@ -203,17 +320,22 @@ function Select-ExportWindow {
     )
     if (-not $Start -and -not $End) { return $Export }
 
-    $calls = @(Select-TimeWindow -Rows $Export.Calls -Start $Start -End $End)
-    $accesses = @(Select-TimeWindow -Rows $Export.Accesses -Start $Start -End $End)
-    $connections = @(Select-TimeWindow -Rows $Export.Connections -Start $Start -End $End)
+    # 先落到具体日期（只写时分时按导出包自己的日期补），再裁。见 Resolve-TimeWindow。
+    $window = Resolve-TimeWindow -Start $Start -End $End -Export $Export
+    $startKey = $window.Start
+    $endKey = $window.End
+
+    $calls = @(Select-TimeWindow -Rows $Export.Calls -Start $startKey -End $endKey)
+    $accesses = @(Select-TimeWindow -Rows $Export.Accesses -Start $startKey -End $endKey)
+    $connections = @(Select-TimeWindow -Rows $Export.Connections -Start $startKey -End $endKey)
 
     # 附加数据源可能不存在（老导出包没有 dns/process_starts），逐个判空再裁。
     $dns = @()
-    if ($Export.PSObject.Properties.Name -contains 'Dns') { $dns = @(Select-TimeWindow -Rows $Export.Dns -Start $Start -End $End) }
+    if ($Export.PSObject.Properties.Name -contains 'Dns') { $dns = @(Select-TimeWindow -Rows $Export.Dns -Start $startKey -End $endKey) }
     $starts = @()
-    if ($Export.PSObject.Properties.Name -contains 'ProcessStarts') { $starts = @(Select-TimeWindow -Rows $Export.ProcessStarts -Start $Start -End $End) }
+    if ($Export.PSObject.Properties.Name -contains 'ProcessStarts') { $starts = @(Select-TimeWindow -Rows $Export.ProcessStarts -Start $startKey -End $endKey) }
     $events = @()
-    if ($Export.PSObject.Properties.Name -contains 'MonitorEvents') { $events = @(Select-TimeWindow -Rows $Export.MonitorEvents -Start $Start -End $End) }
+    if ($Export.PSObject.Properties.Name -contains 'MonitorEvents') { $events = @(Select-TimeWindow -Rows $Export.MonitorEvents -Start $startKey -End $endKey) }
     $sessions = @()
     if ($Export.PSObject.Properties.Name -contains 'Sessions') { $sessions = $Export.Sessions }
 
@@ -238,10 +360,11 @@ function Select-ExportWindow {
         Sessions    = $sessions
         MonitorEvents = $events
         Timeline    = if ($Export.PSObject.Properties.Name -contains 'Timeline') { $Export.Timeline } else { @() }
+        Extracted   = if ($Export.PSObject.Properties.Name -contains 'Extracted') { [bool]$Export.Extracted } else { $false }
         FirstTime   = $first
         LastTime    = $last
-        WindowStart = if ($Start) { Normalize-TimeKey -Value $Start } else { $null }
-        WindowEnd   = if ($End) { Normalize-TimeKey -Value $End } else { $null }
+        WindowStart = $startKey
+        WindowEnd   = $endKey
     }
 }
 
@@ -322,6 +445,13 @@ function Expand-JiumiExport {
     $work = Get-WorkDirectory -Config $Config
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $target = Join-Path $work ("export-$stamp")
+    # 同一秒内解两个包（或上次失败留下了同名目录）时会撞名，ExtractToDirectory 不允许覆盖：
+    # 加个序号，别让它报成"包损坏/磁盘满"这种误导性原因。
+    $suffix = 1
+    while (Test-Path -LiteralPath $target) {
+        $suffix++
+        $target = Join-Path $work ("export-$stamp-$suffix")
+    }
     New-Item -ItemType Directory -Path $target -Force | Out-Null
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -333,6 +463,8 @@ function Expand-JiumiExport {
         $reason = "$($_.Exception.Message)"
         $isCorrupt = ($_.Exception -is [System.IO.InvalidDataException]) -or ($reason -match 'not a valid zip|End of Central Directory|corrupt|CRC')
         $hint = if ($isCorrupt) { '包里像是缺了结尾（End of Central Directory），通常是手机上还没写完就 adb pull，或下载被中断。重新导出一次再拉。' } else { '这不是包损坏导致的（见上面的原始错误），常见原因：目标目录已存在同名文件、磁盘空间不足、文件被占用。' }
+        # 解压失败时把自己刚建的半成品目录收掉，别在工作区里留一堆空目录。
+        Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
         throw ("解压失败：" + $resolved + "`n" + $reason + "`n" + $hint)
     }
 
@@ -347,6 +479,9 @@ function Import-JiumiExport {
         [Parameter(Mandatory = $true)]$Config
     )
 
+    # 只有传 .zip 时才是本次自己解压出来的目录，才允许调用方在分析结束后清理；
+    # 传目录说明那是别人（Invoke-Export）准备好的工作区，删了就把"下一步"打断。
+    $extracted = ("$Path".Trim() -imatch '\.zip$')
     $dir = Expand-JiumiExport -Path $Path -Config $Config
     $raw = Join-Path $dir 'raw'
 
@@ -388,6 +523,7 @@ function Import-JiumiExport {
 
     return [pscustomobject]@{
         Directory   = $dir
+        Extracted   = $extracted
         Accesses    = $accesses
         Calls       = $calls
         Connections = $connections

@@ -80,7 +80,6 @@ function Get-DnsBreakdown {
     <# dns.csv 按域名聚合（lookups 求和），并把 uid 翻成包名。 #>
     param(
         [Parameter(Mandatory = $true)]$Export,
-        [Parameter(Mandatory = $true)]$Config,
         [int]$Top = 15
     )
 
@@ -140,7 +139,8 @@ function Get-ProcessStartBreakdown {
     foreach ($b in $buckets.Values) {
         $topReason = ''
         $topCount = -1
-        foreach ($reason in $b.Reasons.Keys) {
+        # 键按名称排序后再取最大：并列时结果固定，同一份包跑两次的报告才能逐字节对比。
+        foreach ($reason in ($b.Reasons.Keys | Sort-Object)) {
             if ($b.Reasons[$reason] -gt $topCount) { $topCount = $b.Reasons[$reason]; $topReason = $reason }
         }
         $result += [pscustomobject]@{
@@ -242,25 +242,39 @@ function Get-FamilyBreakdown {
     return @($table.Values | Sort-Object -Property @{ Expression = 'Calls'; Descending = $true }, @{ Expression = 'Family'; Descending = $false })
 }
 
+function Get-ProcessCallTotals {
+    <#
+        按「包名基名」合计调用次数：com.tencent.mm:push 归到 com.tencent.mm。
+        开关是按包走的，所以「已知行为特征」和「可动作性」都该用这张表——
+        否则前者按 Top N 进程表匹配、后者按全量合计，同一份 KnownPollers 会出现两个口径。
+    #>
+    param([Parameter(Mandatory = $true)]$Export)
+
+    $totals = @{}
+    foreach ($row in $Export.Calls) {
+        $name = "$($row.process)"
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $idx = $name.IndexOf(':')
+        if ($idx -gt 0) { $name = $name.Substring(0, $idx) }
+        if (-not $totals.ContainsKey($name)) { $totals[$name] = 0 }
+        $totals[$name] = $totals[$name] + [int]$row.count
+    }
+    return $totals
+}
+
 function Get-PollingCandidates {
     <# 识别「稳态轮询」：同一进程 + 同一接口方法，频率达到阈值即入榜，并给出间隔中位数与前后台分布。 #>
     param(
         [Parameter(Mandatory = $true)]$Export,
         [Parameter(Mandatory = $true)]$Config,
-        [string]$Start,
-        [string]$End,
         [ValidateSet('span', 'covered')][string]$Basis = 'span'
     )
 
     $rows = $Export.Calls
-    if ($Start -or $End) { $rows = Select-TimeWindow -Rows $rows -Start $Start -End $End }
     if ($rows.Count -eq 0) { return @() }
 
     $window = Get-ObservationRange -Export $Export
     $minutes = $window.Minutes
-    if ($Start -and $End) {
-        $minutes = ([datetime]::Parse((Normalize-TimeKey -Value $End)) - [datetime]::Parse((Normalize-TimeKey -Value $Start))).TotalMinutes
-    }
     # 覆盖分钟（sessions.csv）比记录跨度小：关屏/中断那段没数据。按覆盖算频率更高、更接近"运行时有多吵"。
     if ($Basis -eq 'covered' -and $window.CoveredMinutes -gt 0) { $minutes = $window.CoveredMinutes }
     if ($minutes -le 0) { return @() }
@@ -314,7 +328,6 @@ function Get-PairedSources {
     #>
     param(
         [Parameter(Mandatory = $true)]$Export,
-        [Parameter(Mandatory = $true)]$Config,
         [int]$MaxMethods = 8,
         [int]$MaxProcessesPerMethod = 5,
         [int]$MinRows = 20,
@@ -422,7 +435,7 @@ function Get-ProcessAccessBreakdown {
     foreach ($b in $buckets.Values) {
         $topCat = ''
         $topCatVal = -1
-        foreach ($cat in $b.CatCounts.Keys) {
+        foreach ($cat in ($b.CatCounts.Keys | Sort-Object)) {
             if ($b.CatCounts[$cat] -gt $topCatVal) { $topCatVal = $b.CatCounts[$cat]; $topCat = $cat }
         }
         $result += [pscustomobject]@{
@@ -481,7 +494,7 @@ function New-AnalysisReport {
     [void]$sb.AppendLine('- 记录规模：调用 ' + (Format-Number $totalCalls) + ' 次 / ' + (Format-Number $Export.Calls.Count) + ' 行；权限访问 ' + (Format-Number $totalAccess) + ' 次 / ' + (Format-Number $Export.Accesses.Count) + ' 行；网络连接 ' + (Format-Number $totalConn) + ' 个（sockets 求和） / ' + (Format-Number $Export.Connections.Count) + ' 行')
     [void]$sb.AppendLine('')
 
-    # 1. 进程榜
+    # ── 进程榜 ──
     $sec++
     [void]$sb.AppendLine("## $sec. 调用量 Top 进程")
     [void]$sb.AppendLine('')
@@ -499,7 +512,7 @@ function New-AnalysisReport {
     [void]$sb.AppendLine((New-MarkdownTable -Rows $procRows -Columns $cols))
     [void]$sb.AppendLine('')
 
-    # 2. 敏感访问
+    # ── 敏感访问 ──
     $sec++
     [void]$sb.AppendLine("## $sec. 权限访问（按 op 类别）")
     [void]$sb.AppendLine('')
@@ -520,7 +533,7 @@ function New-AnalysisReport {
     [void]$sb.AppendLine('> ' + (Format-ResultLegend -Config $Config))
     [void]$sb.AppendLine('')
 
-    # 3. 进程 × 权限（按 uid 把访问层挂到调用层）
+    # ── 进程 × 权限（按 uid 把访问层挂到调用层） ──
     $accessByProcess = @(Get-ProcessAccessBreakdown -Export $Export -Config $Config -Top $TopN)
     if ($accessByProcess.Count -gt 0) {
         $sec++
@@ -544,7 +557,7 @@ function New-AnalysisReport {
         [void]$sb.AppendLine('')
     }
 
-    # 3. 家族对照
+    # ── 家族对照 ──
     $sec++
     [void]$sb.AppendLine("## $sec. 家族维度")
     [void]$sb.AppendLine('')
@@ -560,7 +573,7 @@ function New-AnalysisReport {
     [void]$sb.AppendLine((New-MarkdownTable -Rows $familyRows -Columns $cols))
     [void]$sb.AppendLine('')
 
-    # 4. 稳态轮询
+    # ── 稳态轮询 ──
     $sec++
     [void]$sb.AppendLine("## $sec. 稳态轮询榜")
     [void]$sb.AppendLine('')
@@ -586,8 +599,8 @@ function New-AnalysisReport {
     [void]$sb.AppendLine('> 频率 = 调用次数 ÷ ' + $basisText + '；间隔中位数为相邻两行时间差的中位数。轮询榜只表示「有规律地重复」，不等于「有危害」。换口径会让历史报告不可比，比较时先确认两边的口径。')
     [void]$sb.AppendLine('')
 
-    # 5. 成对来源
-    $pairs = @(Get-PairedSources -Export $Export -Config $Config -MinRows $PairMinRows -MinMatchRatio $PairMinRatio)
+    # ── 成对来源 ──
+    $pairs = @(Get-PairedSources -Export $Export -MinRows $PairMinRows -MinMatchRatio $PairMinRatio)
     if ($pairs.Count -gt 0) {
         $sec++
         [void]$sb.AppendLine("## $sec. 成对取样（同一事件的重复记账）")
@@ -609,8 +622,8 @@ function New-AnalysisReport {
         [void]$sb.AppendLine('')
     }
 
-    # 7. 域名查询
-    $dnsRows = @(Get-DnsBreakdown -Export $Export -Config $Config -Top $TopN)
+    # ── 域名查询 ──
+    $dnsRows = @(Get-DnsBreakdown -Export $Export -Top $TopN)
     if ($dnsRows.Count -gt 0) {
         $sec++
         [void]$sb.AppendLine("## $sec. 域名查询（raw/dns.csv）")
@@ -630,7 +643,7 @@ function New-AnalysisReport {
         [void]$sb.AppendLine('')
     }
 
-    # 8. 进程拉起
+    # ── 进程拉起 ──
     $startRows = @(Get-ProcessStartBreakdown -Export $Export -Top $TopN)
     if ($startRows.Count -gt 0) {
         $sec++
@@ -651,7 +664,7 @@ function New-AnalysisReport {
         [void]$sb.AppendLine('')
     }
 
-    # 9. 监测启停
+    # ── 监测启停 ──
     $eventRows = @()
     if ($Export.PSObject.Properties.Name -contains 'MonitorEvents') { $eventRows = @($Export.MonitorEvents) }
     if ($eventRows.Count -gt 0) {
@@ -688,7 +701,7 @@ function New-AnalysisReport {
         [void]$sb.AppendLine('')
     }
 
-    # 10. 重点关注方法
+    # ── 重点关注方法 ──
     $sec++
     [void]$sb.AppendLine("## $sec. 重点关注接口")
     [void]$sb.AppendLine('')
@@ -726,44 +739,39 @@ function New-AnalysisReport {
         [void]$sb.AppendLine('')
     }
 
-    # 7. 已知特征
+    # ── 已知行为特征（按基名全量统计，不受 -TopN 影响） ──
+    $callTotals = Get-ProcessCallTotals -Export $Export
     $hits = @()
     foreach ($known in $Config.Categories.KnownPollers) {
-        $stat = $procRows | Where-Object { $_.进程 -eq $known.Process }
-        if ($stat) { $hits += [pscustomobject]@{ 进程 = $known.Process; 说明 = $known.Note } }
+        $base = "$($known.Process)"
+        if (-not $callTotals.ContainsKey($base)) { continue }
+        if ($callTotals[$base] -le 0) { continue }
+        $hits += [pscustomobject]@{ Process = $base; Calls = $callTotals[$base]; Note = "$($known.Note)" }
     }
     if ($hits.Count -gt 0) {
         $sec++
         [void]$sb.AppendLine("## $sec. 已知行为特征")
         [void]$sb.AppendLine('')
-        foreach ($hit in $hits) { [void]$sb.AppendLine('- **' + $hit.进程 + '**：' + $hit.说明) }
+        foreach ($hit in @($hits | Sort-Object -Property @{ Expression = 'Calls'; Descending = $true }, @{ Expression = 'Process'; Descending = $false })) {
+            [void]$sb.AppendLine('- **' + $hit.Process + '**（基名合计 ' + (Format-Number $hit.Calls) + ' 次）：' + $hit.Note)
+        }
         [void]$sb.AppendLine('')
     }
 
     # 建议段：只在明确要求时输出，且只对配置里写死了「已知可动作性」的进程开口。
     if ($Advise) {
-        # 进程名会带子进程后缀（com.tencent.mm:push、com.oplus.dmp:main），按冒号前的基名归并，
-        # 否则 KnownPollers 里写基名时会整段漏掉子进程的调用量。直接数 $Export.Calls，
-        # 不依赖 Top N 表，避免「基名合计不在前 N 行」时漏算。
-        $byBase = @{}
-        foreach ($row in $Export.Calls) {
-            $name = "$($row.process)"
-            $idx = $name.IndexOf(':')
-            if ($idx -gt 0) { $name = $name.Substring(0, $idx) }
-            if (-not $byBase.ContainsKey($name)) { $byBase[$name] = 0 }
-            $byBase[$name] = $byBase[$name] + [int]$row.count
-        }
+        # 与「已知行为特征」共用 $callTotals（基名合计），两处数字不会互相打架。
         $adviceRows = @()
         foreach ($known in $Config.Categories.KnownPollers) {
             $base = "$($known.Process)"
-            if (-not $byBase.ContainsKey($base)) { continue }
-            if ($byBase[$base] -le 0) { continue }
+            if (-not $callTotals.ContainsKey($base)) { continue }
+            if ($callTotals[$base] -le 0) { continue }
             $action = ''
             if ($known.ContainsKey('Action')) { $action = "$($known.Action)" }
             if ([string]::IsNullOrWhiteSpace($action)) { $action = '暂无已验证的动作' }
             $adviceRows += [pscustomobject]@{
                 进程   = $base
-                调用   = (Format-Number $byBase[$base])
+                调用   = (Format-Number $callTotals[$base])
                 可动作性 = $action
             }
         }

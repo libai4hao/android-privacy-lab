@@ -45,7 +45,8 @@ if ([string]::IsNullOrWhiteSpace($exportDir)) { $exportDir = '/sdcard' }
 if (-not $Name) {
     # 系统存档器会把包存到用户选的目录（实测常落在「我的文件」这类带空格的目录），
     # 只盯根目录会漏，所以在 DeviceExportDir 下找 3 层，按 mtime 取最新。
-    $listing = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "find -L '$exportDir' -maxdepth 3 -type f -name 'jiumi-*.zip' 2>/dev/null")
+    $findCmd = 'find -L ' + (ConvertTo-RemoteArg $exportDir) + " -maxdepth 3 -type f -name 'jiumi-*.zip' 2>/dev/null"
+    $listing = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', $findCmd)
     $candidates = @($listing | Where-Object { "$_" -match 'jiumi-.*\.zip\s*$' } | ForEach-Object { "$_".Trim() })
     if ($candidates.Count -eq 0) {
         throw "手机上没找到导出包（在 $exportDir 下 3 层内找 jiumi-*.zip）。先在揪咪里导出一次，或用 -Name 指定完整路径。"
@@ -53,7 +54,8 @@ if (-not $Name) {
     $best = $null
     $bestTime = -1
     foreach ($c in $candidates) {
-        $mtime = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "stat -c %Y '$c' 2>/dev/null") | Select-Object -First 1
+        $mtimeCmd = 'stat -c %Y ' + (ConvertTo-RemoteArg $c) + ' 2>/dev/null'
+        $mtime = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', $mtimeCmd) | Select-Object -First 1
         $ts = 0
         if ("$mtime" -match '(\d{9,})') { $ts = [long]$Matches[1] }
         if ($ts -gt $bestTime) { $bestTime = $ts; $best = $c }
@@ -63,17 +65,17 @@ if (-not $Name) {
 }
 
 $devicePath = if ($Name.StartsWith('/')) { $Name } else { "$exportDir/$Name" }
-$sizeLine = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', "ls -l '$devicePath'")
+$sizeLine = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('ls -l ' + (ConvertTo-RemoteArg $devicePath)))
 if ("$sizeLine" -match 'No such file') { throw "手机上不存在：$devicePath" }
 
 # 刚导出完时文件还在增长，早拉会得到截断的 zip。等连续两次大小一致再拉（最多等 20 秒）。
 # 大小先按 `ls -l` 的文本解析；不同 ROM 的列顺序/时间格式不一样，解析不出时退回 `stat -c %s`。
 function Get-RemoteSize {
     param([string]$AdbPath, [string]$Serial, [string]$Path)
-    $line = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "ls -l '$Path'")
+    $line = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('ls -l ' + (ConvertTo-RemoteArg $Path)))
     $text = "$line"
     if ($text -match '\s(\d+)\s+\d{4}-\d{2}-\d{2}') { return [long]$Matches[1] }
-    $stat = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', "stat -c %s '$Path'")
+    $stat = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('stat -c %s ' + (ConvertTo-RemoteArg $Path)))
     $statText = "$stat".Trim()
     if ($statText -match '^(\d+)$') { return [long]$Matches[1] }
     return -1
@@ -99,9 +101,16 @@ if (-not $stable) {
 $fileName = [System.IO.Path]::GetFileName($devicePath)
 $work = Get-WorkDirectory -Config $config
 $localZip = Join-Path $work $fileName
+# 上一次 -Keep 可能留下同名文件：先删掉，否则这次 pull 失败时会去解压那个旧包，分析结果对不上手机。
+if (Test-Path -LiteralPath $localZip) { Remove-Item -LiteralPath $localZip -Force }
 Write-LabNote ("拉取 " + $devicePath + " → " + $localZip)
 & $adb -s $serial pull $devicePath $localZip | Out-Null
+if ($LASTEXITCODE -ne 0) { throw ("adb pull 退出码 " + $LASTEXITCODE + "：" + $devicePath + " → " + $localZip) }
 if (-not (Test-Path -LiteralPath $localZip)) { throw "pull 失败：$localZip" }
+$localLength = (Get-Item -LiteralPath $localZip).Length
+if ($prev -gt 0 -and $localLength -ne $prev) {
+    Write-Warning ("本地文件 " + $localLength + " 字节，与远端读到的 " + $prev + " 字节不一致，可能被截断；解压会失败或数据不全。")
+}
 
 $expanded = Expand-JiumiExport -Path $localZip -Config $config
 Write-LabNote ("解压到 " + $expanded)
@@ -112,8 +121,9 @@ Get-ChildItem -LiteralPath $raw -File | ForEach-Object {
 }
 
 if (-not $Keep) {
-    Remove-Item -LiteralPath $localZip -Force
-    Write-LabNote '本地 zip 已清理（加 -Keep 可保留）'
+    # 文件被别的进程占着时不该让整个脚本以失败收场：包已经解压好了。
+    try { Remove-Item -LiteralPath $localZip -Force -ErrorAction Stop; Write-LabNote '本地 zip 已清理（加 -Keep 可保留）' }
+    catch { Write-Warning ("本地 zip 没能删除（" + $_.Exception.Message + "），可手工清理：" + $localZip) }
 }
 
 Write-Host ''

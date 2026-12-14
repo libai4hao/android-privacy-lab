@@ -26,10 +26,13 @@ function Get-WindowTotals {
         [ValidateSet('calls', 'accesses', 'connections')][string]$Layer = 'calls'
     )
 
-    $startKey = Normalize-TimeKey -Value $Start
-    $endKey = Normalize-TimeKey -Value $End
+    # 只写时分时按导出包日期补全（不是今天），见 Resolve-TimeWindow。
+    $window = Resolve-TimeWindow -Start $Start -End $End -Export $Export
+    $startKey = $window.Start
+    $endKey = $window.End
+    if (-not $startKey -or -not $endKey) { throw '窗口两端都要有值。' }
     $minutes = ([datetime]::Parse($endKey) - [datetime]::Parse($startKey)).TotalMinutes
-    if ($minutes -le 0) { throw "窗口长度无效：$Start → $End" }
+    if ($minutes -le 0) { throw "窗口长度无效：$Start → $End（解析为 $startKey → $endKey）" }
 
     if ($Layer -eq 'accesses') {
         $rows = Select-TimeWindow -Rows $Export.Accesses -Start $startKey -End $endKey
@@ -71,7 +74,7 @@ function Get-WindowTotals {
         }
         $table[$key].Calls += $weight
     }
-    return [pscustomobject]@{ Minutes = $minutes; Table = $table }
+    return [pscustomobject]@{ Minutes = $minutes; Start = $startKey; End = $endKey; Table = $table }
 }
 
 function Compare-LabWindows {
@@ -81,7 +84,6 @@ function Compare-LabWindows {
     #>
     param(
         [Parameter(Mandatory = $true)]$Export,
-        [Parameter(Mandatory = $true)]$Config,
         [Parameter(Mandatory = $true)][string]$AStart,
         [Parameter(Mandatory = $true)][string]$AEnd,
         [Parameter(Mandatory = $true)][string]$BStart,
@@ -143,12 +145,16 @@ function Compare-LabWindows {
     foreach ($item in $winB.Table.Values) { $totalB += $item.Calls }
 
     $summary = [pscustomobject]@{
-        MinutesA = [Math]::Round($winA.Minutes, 1)
-        MinutesB = [Math]::Round($winB.Minutes, 1)
-        TotalA   = $totalA
-        TotalB   = $totalB
-        RateA    = [Math]::Round($totalA / $winA.Minutes, 1)
-        RateB    = [Math]::Round($totalB / $winB.Minutes, 1)
+        MinutesA    = [Math]::Round($winA.Minutes, 1)
+        MinutesB    = [Math]::Round($winB.Minutes, 1)
+        TotalA      = $totalA
+        TotalB      = $totalB
+        RateA       = [Math]::Round($totalA / $winA.Minutes, 1)
+        RateB       = [Math]::Round($totalB / $winB.Minutes, 1)
+        WindowAStart = $winA.Start
+        WindowAEnd   = $winA.End
+        WindowBStart = $winB.Start
+        WindowBEnd   = $winB.End
     }
 
     return [pscustomobject]@{
@@ -172,8 +178,8 @@ function Format-AbReport {
     [void]$sb.AppendLine('# A/B 对照结果')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('- 口径：' + $layerName)
-    [void]$sb.AppendLine('- 窗口 A（' + $LabelA + '）：' + $Result.Summary.MinutesA + ' 分钟，合计 ' + (Format-Number $Result.Summary.TotalA) + ' 次，' + (Format-Rate $Result.Summary.RateA) + ' 次/分')
-    [void]$sb.AppendLine('- 窗口 B（' + $LabelB + '）：' + $Result.Summary.MinutesB + ' 分钟，合计 ' + (Format-Number $Result.Summary.TotalB) + ' 次，' + (Format-Rate $Result.Summary.RateB) + ' 次/分')
+    [void]$sb.AppendLine('- 窗口 A（' + $LabelA + '）：' + (Format-WindowSpan -Start $Result.Summary.WindowAStart -End $Result.Summary.WindowAEnd) + '，' + $Result.Summary.MinutesA + ' 分钟，合计 ' + (Format-Number $Result.Summary.TotalA) + ' 次，' + (Format-Rate $Result.Summary.RateA) + ' 次/分')
+    [void]$sb.AppendLine('- 窗口 B（' + $LabelB + '）：' + (Format-WindowSpan -Start $Result.Summary.WindowBStart -End $Result.Summary.WindowBEnd) + '，' + $Result.Summary.MinutesB + ' 分钟，合计 ' + (Format-Number $Result.Summary.TotalB) + ' 次，' + (Format-Rate $Result.Summary.RateB) + ' 次/分')
     $overall = if ($Result.Summary.RateA -gt 0) { [Math]::Round(100.0 * ($Result.Summary.RateB - $Result.Summary.RateA) / $Result.Summary.RateA, 1) } else { 0 }
     [void]$sb.AppendLine('- 总体变化：' + $overall + ' %')
     [void]$sb.AppendLine('')

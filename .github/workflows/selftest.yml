@@ -1,0 +1,33 @@
+name: selftest
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  offline-selftest:
+    # 自检不碰手机、不联网：跑样例包，断言关键数字。
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh, powershell]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Self test (${{ matrix.shell }})
+        shell: ${{ matrix.shell }}
+        run: ./tests/SelfTest.ps1
+
+  script-analyzer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PSScriptAnalyzer
+        shell: pwsh
+        run: Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+      - name: Analyze
+        shell: pwsh
+        run: |
+          $findings = Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+          $findings | Format-Table -AutoSize
+          if ($findings) { exit 1 }
