@@ -151,6 +151,7 @@ function New-DeviceReport {
         [string[]]$Packages = @(),
         [string[]]$ProcessPatterns = @(),
         [string[]]$SettingKeys = @('system:show_network_speed', 'global:wifi_scan_always_enabled'),
+        [switch]$WithAppOps,
         [string]$OutFile
     )
 
@@ -184,6 +185,26 @@ function New-DeviceReport {
         }
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine('> 关键提醒：`enabled=3`（用户停用）只阻止**新的启动**，不会杀掉已经在跑的进程。停用后必须再查一次进程是否真的退出。')
+        [void]$sb.AppendLine('')
+    }
+
+    if ($WithAppOps -and $Packages.Count -gt 0) {
+        [void]$sb.AppendLine('## AppOps 快照（appops get）')
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('| 包名 | op | 模式 |')
+        [void]$sb.AppendLine('| --- | --- | --- |')
+        foreach ($pkg in $Packages) {
+            $ops = Get-AppOpsSnapshot -Package $pkg -AdbPath $AdbPath -Serial $Serial
+            if ($ops.Count -eq 0) {
+                [void]$sb.AppendLine('| `' + $pkg + '` | _读取失败_ | - |')
+                continue
+            }
+            foreach ($op in $ops.Keys) {
+                [void]$sb.AppendLine('| `' + $pkg + '` | `' + $op + '` | ' + $ops[$op] + ' |')
+            }
+        }
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('> 这里只列出被显式设置过的 op；没出现的 op 走系统默认。')
         [void]$sb.AppendLine('')
     }
 

@@ -41,6 +41,13 @@
         '4' = '仅前台允许'
     }
 
+    # result 归到「允许 / 被拒」两桶。4 是「仅前台允许」——数据确实读到了，归允许。
+    # 报告里那句口径说明由这里生成，改这里就够了。
+    ResultGroups = @{
+        Allowed = @('0', '4')
+        Refused = @('1', '2', '3')
+    }
+
     # 进程状态口径（揪咪日志的 state 字段）。
     StateNames = @{
         'top'    = '前台'
@@ -52,11 +59,12 @@
         'pers'   = '常驻系统进程'
     }
 
-    # 值得单独盯的接口方法（calls.csv 的 interface.method），用于「重点关注」小节。
+    # 值得单独盯的接口（calls.csv 的 interface，或 interface.method），用于「重点关注」小节。
+    # 只写 interface 名时，该接口下所有方法合并计数。
     WatchMethods = @(
         @{ Name = 'Wi-Fi 状态查询';   Key = 'IWifiManager.getConnectionInfo' }
         @{ Name = '运行中进程枚举';   Key = 'IActivityManager.getRunningAppProcesses' }
-        @{ Name = '已装应用枚举';     Key = '' }
+        @{ Name = '已装应用枚举';     Key = 'IPackageManager' }
         @{ Name = '剪贴板读取';       Key = 'IClipboard' }
         @{ Name = '传感器批量读取';   Key = 'ISensorManager' }
     )

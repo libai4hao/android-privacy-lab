@@ -62,12 +62,12 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 
 ## 分析输出长什么样
 
-`Invoke-Analyze.ps1` 生成七个小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、重点关注接口、已知行为特征。
+`Invoke-Analyze.ps1` 最多生成七个小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、家族维度对照、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样（同一事件的重复记账）、重点关注接口、已知行为特征。后两节和"成对取样"在数据不支持时不出（小节编号跟着实际输出走，不会跳号）。
 
 两条判读规矩写在报告里，也写在 [方法论](docs/方法论.md)：
 
 - **被拒 ≠ 没发生**：`result=3` 是"反复尝试但被挡住"，算开销、不算泄露。
-- **成对 ≠ 两份**：同一方法下两组记录的时间戳有 90% 以上重合（以小集合为分母，且至少 20 行），判为同一事件的重复记账，整改收益只有一份。阈值在 `Get-PairedSources` 的 `MinRows` / 比例参数里调。
+- **成对 ≠ 两份**：同一方法下两组记录的时间戳有 90% 以上重合（以小集合为分母，且至少 20 行），判为同一事件的重复记账，整改收益只有一份。阈值在 `Get-PairedSources` 的 `-MinRows` / `-MinMatchRatio` 里改，报告里会把当前阈值写出来。
 
 ## 一个已跑通的案例
 
@@ -85,7 +85,7 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 ## 配置约定
 
 - `config/settings.psd1` 是默认值，`config/local.psd1` 覆盖它，**本机路径只写在 local 里**，不进版本库。
-- `settings.psd1` 的 `AdbPath` 留空时按 PATH → `ANDROID_HOME` → 常见 SDK 位置顺序查找，找不到才报错。
+- `settings.psd1` 的 `AdbPath` 留空时按 PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT` → `%LOCALAPPDATA%\Android\Sdk\platform-tools` 的顺序查找，找不到才报错。
 - 新增厂商/新 op 类别只改 `categories.psd1`，不改代码。
 
 ## 环境要求

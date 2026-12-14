@@ -120,7 +120,7 @@ function Compare-LabWindows {
 
     return [pscustomobject]@{
         Summary = $summary
-        Rows    = @($rows | Sort-Object -Property Weight -Descending | Select-Object -First $Top)
+        Rows    = @($rows | Sort-Object -Property @{ Expression = 'Weight'; Descending = $true }, @{ Expression = 'Process'; Descending = $false }, @{ Expression = 'Interface'; Descending = $false }, @{ Expression = 'Method'; Descending = $false } | Select-Object -First $Top)
     }
 }
 

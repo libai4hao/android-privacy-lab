@@ -15,8 +15,13 @@
 .PARAMETER TopN
     各榜单条数，缺省读配置。
 
+.PARAMETER Start / End
+    只统计该时间窗内的记录（左闭右开）。可只给一个；写法同 Invoke-AbTest（完整 ISO、日期+时分、只给时分）。
+
 .EXAMPLE
     .\scripts\Invoke-Analyze.ps1 -Export "D:\tmp\export-20261214-2200" -Out .\out\report.md
+.EXAMPLE
+    .\scripts\Invoke-Analyze.ps1 -Export .\tmp\export-1 -Out .\out\report-today.md -Start 2026-12-14
 #>
 [CmdletBinding()]
 param(

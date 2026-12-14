@@ -77,6 +77,8 @@ $loc = $access | Where-Object { $_.Category -eq '位置' }
 $usage = $access | Where-Object { $_.Category -eq '使用记录' }
 Test-Assert -Name '位置：允许次数' -Actual $loc.Allowed -Expected 3
 Test-Assert -Name '使用记录：被拒次数' -Actual $usage.Refused -Expected 6
+Test-Assert -Name 'result=4 计入允许' -Actual (Resolve-ResultGroup -Result '4' -Config $config) -Expected 'Allowed'
+Test-Assert -Name 'result=3 计入被拒' -Actual (Resolve-ResultGroup -Result '3' -Config $config) -Expected 'Refused'
 
 Write-Host ''
 Write-Host '── 5. 轮询与配对 ─────────────────────────'
@@ -86,6 +88,7 @@ Test-Assert -Name '轮询来源数' -Actual $polling.Count -Expected 4
 $pairs = @(Get-PairedSources -Export $export -Config $config -MinRows 3)
 Test-Assert -Name '成对来源数' -Actual $pairs.Count -Expected 1
 Test-Assert -Name '成对一致率' -Actual $pairs[0].MatchPct -Expected 100
+Test-Assert -Name '阈值可收紧到无结果' -Actual @(Get-PairedSources -Export $export -Config $config -MinRows 3 -MinMatchRatio 1.01).Count -Expected 0
 
 Write-Host ''
 Write-Host '── 6. A/B 对照 ───────────────────────────'
@@ -101,6 +104,8 @@ Write-Host '── 7. 报告渲染 ───────────────
 $report = New-AnalysisReport -Export $export -Config $config
 $hasSections = @('调用量 Top 进程', '权限访问', '稳态轮询榜', '成对取样') | Where-Object { $report -like ("*" + $_ + "*") }
 Test-Assert -Name '报告小节数' -Actual @($hasSections).Count -Expected 4
+Test-Assert -Name '重点关注命中 Wi-Fi 查询' -Actual ($report -like '*Wi-Fi 状态查询*') -Expected $true
+Test-Assert -Name '重点关注命中进程枚举' -Actual ($report -like '*运行中进程枚举*') -Expected $true
 
 Write-Host ''
 $total = $script:Passed + $script:Failed

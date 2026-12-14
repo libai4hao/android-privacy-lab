@@ -39,6 +39,9 @@
 .PARAMETER Swipe
     up / down / left / right，在屏幕中部滑动一屏。
 
+.PARAMETER Wait
+    每个动作后等待的秒数，缺省 2（等界面动画结束再 dump）。
+
 .EXAMPLE
     .\scripts\Invoke-UiTap.ps1 -List
 .EXAMPLE

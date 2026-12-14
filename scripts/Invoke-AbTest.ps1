@@ -20,6 +20,9 @@
 .PARAMETER Top
     输出条数，缺省 20。
 
+.PARAMETER Out
+    报告输出路径。缺省为工作目录下的「AB对照-<时间>.md」。
+
 .EXAMPLE
     .\scripts\Invoke-AbTest.ps1 -Export .\tmp\export-1 `
         -WindowAStart 21:45 -WindowAEnd 22:02 -LabelA "网速显示开" `

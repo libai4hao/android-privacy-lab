@@ -237,6 +237,26 @@ function Expand-ListArg {
     return $out
 }
 
+function Resolve-ResultGroup {
+    <# result 码 → 'Allowed' / 'Refused'。分组表在 categories.psd1 的 ResultGroups，未登记的码按 Refused 处理。 #>
+    param([string]$Result, [Parameter(Mandatory = $true)]$Config)
+    $code = "$Result".Trim()
+    foreach ($group in @('Allowed', 'Refused')) {
+        $codes = $Config.Categories.ResultGroups[$group]
+        if ($null -ne $codes -and ($codes -contains $code)) { return $group }
+    }
+    return 'Refused'
+}
+
+function Format-ResultLegend {
+    <# 用 ResultNames / ResultGroups 生成「被拒/受限包含哪几码」的说明句。 #>
+    param([Parameter(Mandatory = $true)]$Config)
+    $names = $Config.Categories.ResultNames
+    $refused = @($Config.Categories.ResultGroups.Refused | ForEach-Object { if ($names.ContainsKey($_)) { $_ + '（' + $names[$_] + '）' } else { $_ } })
+    $allowed = @($Config.Categories.ResultGroups.Allowed | ForEach-Object { if ($names.ContainsKey($_)) { $_ + '（' + $names[$_] + '）' } else { $_ } })
+    return '「被拒/受限」= ' + ($refused -join '、') + '；' + ($allowed -join '、') + ' 计入允许。被拒计数说明应用在反复尝试，但没拿到数据。'
+}
+
 function Get-Median {
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][double[]]$Values)
     if ($Values.Count -eq 0) { return 0 }

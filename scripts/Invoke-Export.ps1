@@ -10,7 +10,7 @@
     指定手机侧文件名（默认取 mtime 最新的 jiumi-*.zip）。
 
 .PARAMETER Keep
-    保留上次的下载文件（默认每次拉取都覆盖同名的本地 zip）。
+    保留拉到本地的 zip（默认解压完就删掉，只留解压目录）。
 
 .EXAMPLE
     .\scripts\Invoke-Export.ps1

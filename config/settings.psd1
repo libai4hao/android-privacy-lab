@@ -6,9 +6,6 @@
     # 目标设备序列号。留空则使用 adb 当前唯一在线的设备，多台在线时直接报错要求指定。
     DeviceSerial = ''
 
-    # 揪咪（Jiumi）包名。用于从手机上找导出包、跳转应用详情。
-    JiumiPackage = 'com.ybblab.jiumi'
-
     # 手机侧导出包所在目录（揪咪「全部文件」默认落到内部存储根目录）。
     DeviceExportDir = '/sdcard'
 

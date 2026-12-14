@@ -15,6 +15,12 @@
 .PARAMETER SettingKey
     形如 system:show_network_speed 的设置项，可多个。
 
+.PARAMETER WithAppOps
+    额外输出 `appops get` 快照（每个包一张 op/模式表）。默认不输出，避免报告过长。
+
+.PARAMETER Out
+    报告输出路径。缺省为工作目录下的「设备体检-<时间>.md」。
+
 .EXAMPLE
     .\scripts\Invoke-DeviceCheck.ps1 `
         -Package com.heytap.accessory,com.oplus.dmp,com.tencent.mm `
@@ -25,6 +31,7 @@ param(
     [string[]]$Package = @(),
     [string[]]$ProcessPattern = @(),
     [string[]]$SettingKey = @('system:show_network_speed', 'global:wifi_scan_always_enabled'),
+    [switch]$WithAppOps,
     [string]$Out
 )
 
@@ -50,5 +57,6 @@ $patternList = @(Expand-ListArg -Value $ProcessPattern)
 $settingList = @(Expand-ListArg -Value $SettingKey)
 
 $text = New-DeviceReport -AdbPath $adb -Serial $serial `
-    -Packages $packageList -ProcessPatterns $patternList -SettingKeys $settingList -OutFile $Out
+    -Packages $packageList -ProcessPatterns $patternList -SettingKeys $settingList `
+    -WithAppOps:$WithAppOps -OutFile $Out
 Write-Host $text
