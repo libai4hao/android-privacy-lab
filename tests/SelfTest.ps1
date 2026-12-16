@@ -500,6 +500,13 @@ Test-Assert -Name '报告字节数可读化' -Actual ($report -like '*8.5 KB*') 
 Test-Assert -Name '重点关注命中 Wi-Fi 查询' -Actual ($report -like '*Wi-Fi 状态查询*') -Expected $true
 Test-Assert -Name '重点关注命中进程枚举' -Actual ($report -like '*运行中进程枚举*') -Expected $true
 
+# 报告 golden：样例包的完整报告（-Advise -ExtraBy state）必须与基线逐字节一致。
+# 有意改报告文案时，确认差异只有预期的那几行，再更新 tests/fixtures/report-golden.md。
+$goldenPath = Join-Path (Join-Path $root 'tests\fixtures') 'report-golden.md'
+$goldenExpected = [System.IO.File]::ReadAllText($goldenPath)
+$goldenActual = (New-AnalysisReport -Export $export -Config $config -Advise -ExtraBy @('state')).Replace($export.Directory, '{{EXPORT_DIR}}')
+Test-Assert -Name '报告 golden 逐字节一致' -Actual ($goldenActual -ceq $goldenExpected) -Expected $true
+
 Write-Host ''
 $total = $script:Passed + $script:Failed
 if ($script:Failed -eq 0) {
