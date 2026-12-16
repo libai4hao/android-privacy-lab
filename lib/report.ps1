@@ -77,7 +77,7 @@ function Write-ReportHeader {
 
     [void]$sb.AppendLine('# 隐私开销与来源分析')
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('数据来源：揪咪（Jiumi）导出包 `' + $Ctx.Export.Directory + '`')
+    [void]$sb.AppendLine('数据来源：明迹（Mingji，原揪咪）导出包 `' + $Ctx.Export.Directory + '`')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('- 时间范围：`' + $range.FirstTime + '` → `' + $range.LastTime + '`（共 ' + ('{0:N1}' -f $range.Minutes) + ' 分钟）')
     if ($range.SessionCount -gt 0 -and $range.CoveredMinutes -gt 0) {
@@ -88,7 +88,7 @@ function Write-ReportHeader {
     [void]$sb.AppendLine('- 记录规模：调用 ' + (Format-Number $Ctx.TotalCalls) + ' 次 / ' + (Format-Number $Ctx.Export.Calls.Count) + ' 行；权限访问 ' + (Format-Number $Ctx.TotalAccess) + ' 次 / ' + (Format-Number $Ctx.Export.Accesses.Count) + ' 行；网络连接 ' + (Format-Number $Ctx.TotalConn) + ' 个（sockets 求和） / ' + (Format-Number $Ctx.Export.Connections.Count) + ' 行')
     if ($DeviceFingerprint -and "$($DeviceFingerprint.Device)") {
         $fingerprint = '设备：' + $DeviceFingerprint.Device
-        if ("$($DeviceFingerprint.AppVersion)") { $fingerprint += ' / 揪咪 ' + $DeviceFingerprint.AppVersion }
+        if ("$($DeviceFingerprint.AppVersion)") { $fingerprint += ' / 明迹 ' + $DeviceFingerprint.AppVersion }
         [void]$sb.AppendLine('- ' + $fingerprint)
     } else {
         [void]$sb.AppendLine('- 设备：未采集（本次分析没有可用的 adb 连接；跨机型对比前先补上机型与系统版本）')

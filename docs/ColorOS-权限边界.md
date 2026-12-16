@@ -6,8 +6,8 @@
 
 | 动作 | 命令 / 入口 | 实测结果 |
 | --- | --- | --- |
-| 停用包 | 揪咪应用详情「停用」，或 `pm disable-user` | 生效：`dumpsys package` 显示 `enabled=3`，`pm list packages -d` 列出 |
-| 强行停止 | 揪咪「强行停止」，或 `am force-stop` | 生效 |
+| 停用包 | 明迹应用详情「停用」，或 `pm disable-user` | 生效：`dumpsys package` 显示 `enabled=3`，`pm list packages -d` 列出 |
+| 强行停止 | 明迹「强行停止」，或 `am force-stop` | 生效 |
 | 移出 Doze 白名单 | `cmd deviceidle whitelist -<pkg>` | 生效：待机分组从 `5 豁免` 变为 `20 常用` |
 | 改系统设置项 | `settings put system/global <key> <value>` | 生效（需回读确认） |
 | 读 AppOps | `appops get <pkg>` | 可读，能看到 `time=` / `rejectTime=` |
@@ -19,9 +19,9 @@
 | --- | --- | --- |
 | 写 AppOps | `SecurityException: uid 2000 does not have android.permission.MANAGE_APP_OPS_MODES` | `appops set <pkg> <op> ignore` 直接抛异常 |
 | 设待机分组为受限 | 命令返回成功（`rc=True`），但值不变 | 设置前后各 `am get-standby-bucket` 对比 |
-| 在应用内限制后台 | 揪咪提示「更改未生效」 | 回读 bucket 仍是 20 |
+| 在应用内限制后台 | 明迹提示「更改未生效」 | 回读 bucket 仍是 20 |
 
-关键认知：**ColorOS 把 adb shell（uid 2000）的 AppOps 写权限和待机分组写权限都收紧了**。Jiumi 走的也是 shell 通道，所以它的「限制后台活动」在这台机器上同样写不进去——这不是应用 bug，是 ROM 策略。
+关键认知：**ColorOS 把 adb shell（uid 2000）的 AppOps 写权限和待机分组写权限都收紧了**。明迹（原揪咪）走的也是 shell 通道，所以它的「限制后台活动」在这台机器上同样写不进去——这不是应用 bug，是 ROM 策略。
 
 ## 三、"停用"不等于"停止"
 

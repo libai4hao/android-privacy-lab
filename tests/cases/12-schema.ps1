@@ -2,7 +2,7 @@
 # 自检用例：CSV 表头校验
 # 由 tests/SelfTest.ps1 按文件名顺序加载；调试时可用 .\tests\SelfTest.ps1 -Filter 12 只跑这一组。
 
-# 揪咪改表头（改列名/删列）时要在导入处报"哪张表缺哪列"，而不是 StrictMode 在统计深处抛找不到属性。
+# 明迹改表头（改列名/删列）时要在导入处报"哪张表缺哪列"，而不是 StrictMode 在统计深处抛找不到属性。
 $missingColMsg = ''
 try {
     Read-ExportPackage -Path $sample -Config $config | Out-Null

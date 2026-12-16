@@ -1,13 +1,13 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    对一份揪咪导出做归属分析，输出 Markdown 报告。
+    对一份明迹（Mingji，原揪咪）导出做归属分析，输出 Markdown 报告。
 .DESCRIPTION
-    三口径（调用 / 权限访问 / 网络连接）+ 三归属（进程 / 家族 / op 类别），并额外给出
+    四层数据（调用 / 权限访问 / 网络连接 / 域名查询）+ 三归属（进程 / 家族 / op 类别），并额外给出
     稳态轮询榜、成对取样识别、重点关注接口与已知行为特征。
 
 .PARAMETER Export
-    导出目录，或 jiumi-*.zip 包。
+    导出目录，或 mingji-*.zip / jiumi-*.zip 包。
 
 .PARAMETER Out
     报告输出路径。缺省为工作目录下的「分析报告-<时间>.md」。
@@ -93,7 +93,7 @@ foreach ($by in $extra) {
     if ($allowedBy -notcontains $by) { throw ("-ExtraBreakdown 只支持 " + ($allowedBy -join ' / ') + "，收到：$by") }
 }
 
-# 设备指纹：有设备在线就采（机型 / Android / ROM / 揪咪版本），写进报告抬头。
+# 设备指纹：有设备在线就采（机型 / Android / ROM / 明迹版本），写进报告抬头。
 # 采不到不拦分析——设备信息是加分项，离线分析本来就无设备可问。
 $deviceInfo = $null
 try {
@@ -126,7 +126,7 @@ try {
         次每分     = if ($topPoll) { $topPoll.PerMinute } else { '' }
         频率口径   = $basis
         设备       = if ($deviceInfo -and "$($deviceInfo.Device)") { $deviceInfo.Device } else { '未采集' }
-        揪咪版本   = if ($deviceInfo) { "$($deviceInfo.AppVersion)" } else { '' }
+        明迹版本   = if ($deviceInfo) { "$($deviceInfo.AppVersion)" } else { '' }
     }
     $utf8Bom = New-Object System.Text.UTF8Encoding($true)
     $exists = Test-Path -LiteralPath $indexPath

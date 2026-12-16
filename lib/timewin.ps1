@@ -41,7 +41,7 @@ function ConvertTo-LabDateTime {
     try {
         return [datetimeoffset]::Parse($Value, [System.Globalization.CultureInfo]::InvariantCulture).DateTime
     } catch {
-        throw ("时间戳解析失败（已按 InvariantCulture 尝试）：'$Value'。揪咪日志的 time / start / end 应为 ISO 8601 格式，这条数据可能坏了。")
+        throw ("时间戳解析失败（已按 InvariantCulture 尝试）：'$Value'。明迹日志的 time / start / end 应为 ISO 8601 格式，这条数据可能坏了。")
     }
 }
 
@@ -163,7 +163,7 @@ function Select-TimeWindow {
 }
 
 function Select-ExportWindow {
-    <# 按时间窗裁剪导出对象（三口径一起裁），返回新的导出对象。窗口为空则原样返回。 #>
+    <# 按时间窗裁剪导出对象（各层数据一起裁），返回新的导出对象。窗口为空则原样返回。 #>
     param(
         [Parameter(Mandatory = $true)]$Export,
         [string]$Start,

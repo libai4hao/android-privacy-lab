@@ -48,7 +48,7 @@ function Expand-ExportPackage {
     $resolved = (Resolve-Path -LiteralPath $Path).Path
     if (Test-Path -LiteralPath $resolved -PathType Container) {
         if (Test-Path -LiteralPath (Join-Path (Join-Path $resolved 'raw') 'calls.csv')) { return $resolved }
-        throw "目录里没有 raw/calls.csv，不像揪咪导出包：$resolved"
+        throw "目录里没有 raw/calls.csv，不像明迹导出包：$resolved"
     }
     if ($resolved -notmatch '\.zip$') { throw "只支持目录或 .zip：$resolved" }
 
@@ -89,7 +89,7 @@ function Expand-ExportPackage {
 
 function Test-CsvColumns {
     <#
-        断言 CSV 表头包含统计逻辑要用的列。揪咪改格式（改列名/删列）时，
+        断言 CSV 表头包含统计逻辑要用的列。明迹改格式（改列名/删列）时，
         让错误在导入时就指向"哪张表缺哪列"，而不是 StrictMode 在统计深处抛
         PropertyNotFoundException——响亮但难定位。列可以多（新增列无害），不能少。
     #>
@@ -101,7 +101,7 @@ function Test-CsvColumns {
     if ($null -eq $FirstRow) { return }   # 空表（只有表头或没有文件）不校验，走各统计函数自己的判空。
     $missing = @($Required | Where-Object { $FirstRow.PSObject.Properties.Name -notcontains $_ })
     if ($missing.Count -gt 0) {
-        throw ("揪咪导出格式可能变了：$Path 缺少列 " + ($missing -join ', ') + "。本工具按 0.15.x 的表头解析，先确认揪咪有没有升级，再到 README 记的版本对照看处理办法。")
+        throw ("明迹导出格式可能变了：$Path 缺少列 " + ($missing -join ', ') + "。本工具按 0.16.x 的表头解析，先确认明迹有没有升级，再到 README 记的版本对照看处理办法。")
     }
 }
 
