@@ -393,9 +393,15 @@ function Get-PairedSources {
         [Parameter(Mandatory = $true)]$Export,
         [int]$MaxMethods = 8,
         [int]$MaxProcessesPerMethod = 5,
-        [int]$MinRows = 20,
-        [double]$MinMatchRatio = 0.9
+        # 0 = 读配置（settings.psd1 的 PairMinRows / PairMinRatio）；显式传正值才覆盖。
+        [int]$MinRows = 0,
+        [double]$MinMatchRatio = 0,
+        $Config
     )
+
+    if (-not $Config) { $Config = Get-LabConfig }
+    if ($MinRows -le 0) { $MinRows = [int]$Config.Settings.PairMinRows }
+    if ($MinMatchRatio -le 0) { $MinMatchRatio = [double]$Config.Settings.PairMinRatio }
 
     $rows = $Export.Calls
     if ($rows.Count -eq 0) { return @() }

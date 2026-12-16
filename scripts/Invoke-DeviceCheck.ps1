@@ -39,8 +39,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-. (Join-Path (Join-Path $root 'lib') 'common.ps1')
-. (Join-Path (Join-Path $root 'lib') 'device.ps1')
+. (Join-Path (Join-Path $root 'lib') 'bootstrap.ps1')
 
 $config = Get-LabConfig
 $adb = Resolve-AdbPath -Config $config

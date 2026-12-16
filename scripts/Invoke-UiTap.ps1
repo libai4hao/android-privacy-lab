@@ -78,7 +78,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Key') {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-. (Join-Path (Join-Path $root 'lib') 'common.ps1')
+. (Join-Path (Join-Path $root 'lib') 'bootstrap.ps1')
 
 $config = Get-LabConfig
 $adb = Resolve-AdbPath -Config $config

@@ -14,10 +14,8 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-. (Join-Path (Join-Path $root 'lib') 'common.ps1')
-. (Join-Path (Join-Path $root 'lib') 'stats.ps1')
-. (Join-Path (Join-Path $root 'lib') 'report.ps1')
-. (Join-Path (Join-Path $root 'lib') 'abtest.ps1')
+# 统一由 lib\bootstrap.ps1 加载全部模块（config/adb/timewin/maps/format/export/stats/report/abtest/device）。
+. (Join-Path (Join-Path $root 'lib') 'bootstrap.ps1')
 
 $script:Passed = 0
 $script:Failed = 0
@@ -49,6 +47,11 @@ Test-Assert -Name 'op 敏感性：camera' -Actual (Resolve-OpCategory -Op 'andro
 # 数据源已从揪咪改名为明迹（包名与导出文件名都变了），配置必须认新包名、也兼容旧包名。
 Test-Assert -Name '配置：明迹包名优先' -Actual ($config.Settings.AppPackageNames[0]) -Expected 'com.libai4hao.mingji'
 Test-Assert -Name '配置：导出通配含明迹' -Actual (@($config.Settings.ExportFilePatterns) -contains 'mingji-*.zip') -Expected $true
+# 成对阈值归 settings.psd1 一处：脚本/报告/统计都不再各自写 20 / 0.9。
+Test-Assert -Name '配置：成对阈值在配置里' -Actual ($config.Settings.PairMinRows -eq 20 -and $config.Settings.PairMinRatio -eq 0.9) -Expected $true
+# 旧函数名保留别名，外部脚本不至于直接断。
+Test-Assert -Name '兼容：Expand-JiumiExport 别名' -Actual ((Get-Alias -Name Expand-JiumiExport).Definition) -Expected 'Expand-ExportPackage'
+Test-Assert -Name '兼容：Import-JiumiExport 别名' -Actual ((Get-Alias -Name Import-JiumiExport).Definition) -Expected 'Read-ExportPackage'
 
 Write-Host ''
 Write-Host '── 2. 时间解析 ───────────────────────────'
@@ -82,7 +85,7 @@ Test-Assert -Name '只写日期的 End 含当天' -Actual $winDay.End -Expected 
 Write-Host ''
 Write-Host '── 3. 导出读取 ───────────────────────────'
 $sample = Join-Path (Join-Path $root 'samples') 'mini-export'
-$export = Import-JiumiExport -Path $sample -Config $config
+$export = Read-ExportPackage -Path $sample -Config $config
 Test-Assert -Name '目录导入不标记 Extracted' -Actual $export.Extracted -Expected $false
 Test-Assert -Name 'calls 行数' -Actual $export.Calls.Count -Expected 20
 Test-Assert -Name 'accesses 行数' -Actual $export.Accesses.Count -Expected 4
@@ -274,8 +277,8 @@ $keepDir = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-keep-' + [guid]::Ne
 New-Item -ItemType Directory -Path $keepDir -Force | Out-Null
 $keepZip = Join-Path $keepDir 'jiumi-keep.zip'
 Compress-Archive -Path (Join-Path (Join-Path (Join-Path $root 'samples') 'mini-export') '*') -DestinationPath $keepZip -Force
-$expanded = Expand-JiumiExport -Path $keepZip -Config $config
-$zipExport = Import-JiumiExport -Path $keepZip -Config $config
+$expanded = Expand-ExportPackage -Path $keepZip -Config $config
+$zipExport = Read-ExportPackage -Path $keepZip -Config $config
 Test-Assert -Name 'zip 导入标记 Extracted' -Actual $zipExport.Extracted -Expected $true
 $keepReport = Join-Path $keepDir 'report.md'
 & $analyzeScript -Export $expanded -Out $keepReport -ErrorAction Stop 6>$null | Out-Null
@@ -295,7 +298,7 @@ $bytes = New-Object byte[] 2048
 [System.IO.File]::WriteAllBytes($badZip, $bytes)
 $badMsg = ''
 $workDirCountBefore = @(Get-ChildItem (Get-WorkDirectory -Config $config) -Directory -ErrorAction SilentlyContinue).Count
-try { Expand-JiumiExport -Path $badZip -Config $config -ErrorAction Stop | Out-Null } catch { $badMsg = "$($_.Exception.Message)" }
+try { Expand-ExportPackage -Path $badZip -Config $config -ErrorAction Stop | Out-Null } catch { $badMsg = "$($_.Exception.Message)" }
 $workDirCountAfter = @(Get-ChildItem (Get-WorkDirectory -Config $config) -Directory -ErrorAction SilentlyContinue).Count
 Test-Assert -Name '坏包指向截断原因' -Actual ($badMsg -like '*缺了结尾*') -Expected $true
 Test-Assert -Name '坏包不再一概断言截断' -Actual ($badMsg -like '*这不是包损坏导致的*') -Expected $false
@@ -303,7 +306,7 @@ Test-Assert -Name '坏包不留下空目录' -Actual ($workDirCountAfter -eq $wo
 
 $goodZip = Join-Path $zipDir 'good.zip'
 Compress-Archive -Path (Join-Path (Join-Path (Join-Path $root 'samples') 'mini-export') '*') -DestinationPath $goodZip -Force
-$goodDir = Expand-JiumiExport -Path $goodZip -Config $config
+$goodDir = Expand-ExportPackage -Path $goodZip -Config $config
 Test-Assert -Name '正常包解压成功' -Actual (Test-Path -LiteralPath (Join-Path (Join-Path $goodDir 'raw') 'calls.csv')) -Expected $true
 $errWait = ''
 try { & (Join-Path (Join-Path $root 'scripts') 'Invoke-Export.ps1') -WaitSeconds 1 -ErrorAction Stop } catch { $errWait = "$($_.Exception.Message)" }
@@ -316,7 +319,7 @@ Write-Host '── 13. 表头校验 ──────────────�
 # 揪咪改表头（改列名/删列）时要在导入处报"哪张表缺哪列"，而不是 StrictMode 在统计深处抛找不到属性。
 $missingColMsg = ''
 try {
-    Import-JiumiExport -Path $sample -Config $config | Out-Null
+    Read-ExportPackage -Path $sample -Config $config | Out-Null
     # 直接构造一个缺列的对象走 Test-CsvColumns，不真去改样例文件。
     $fakeRow = [pscustomobject]@{ time = '2026-12-14T10:00:00+08:00'; op = 'android:camera'; uid = '1'; package = 'a' }
     Test-CsvColumns -Path 'accesses.csv' -Required @('count', 'result') -FirstRow $fakeRow -ErrorAction Stop
@@ -334,7 +337,7 @@ Test-Assert -Name '多列不报错' -Actual $extraOk -Expected 'ok'
 # 空表不校验（走各统计函数自己的判空）。
 Test-Assert -Name '空行对象不校验' -Actual (Test-CsvColumns -Path 'x.csv' -Required @('a') -FirstRow $null) -Expected ''
 
-# 防回归：Import-JiumiExport 的 schema 路径必须真实命中文件。
+# 防回归：Read-ExportPackage 的 schema 路径必须真实命中文件。
 # 写错过层级时（raw/ 前缀丢掉）Test-Path 永远 False，校验静默全跳过——比没有校验更危险。
 # 用 tamper 过表头的临时拷贝验证：缺列必须在导入处炸出来。两张表各自独立拷贝，
 # 否则第一处 tamper 让 Import 先炸在 calls 上，sessions 的断言会被 calls 的报错误导。
@@ -345,7 +348,7 @@ Copy-Item -Recurse $sample (Join-Path $callTamperDir 'pkg')
 $callsCsv = Join-Path $callTamperDir 'pkg\raw\calls.csv'
 (Get-Content -LiteralPath $callsCsv -Raw) -replace 'interface', 'interface_x' | Set-Content -LiteralPath $callsCsv -Encoding UTF8 -NoNewline
 $tamperMsg = ''
-try { Import-JiumiExport -Path (Join-Path $callTamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperMsg = "$($_.Exception.Message)" }
+try { Read-ExportPackage -Path (Join-Path $callTamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperMsg = "$($_.Exception.Message)" }
 Test-Assert -Name '篡改 calls 表头在导入处被拦' -Actual ($tamperMsg -like '*raw/calls.csv 缺少列 interface*') -Expected $true
 # sessions.csv 与 raw/ 同级，也要被同一条路径覆盖（../sessions.csv 写法会指向父目录，永远查无此文件）。
 $sessTamperDir = Join-Path $tamperRoot 'sessions'
@@ -353,13 +356,12 @@ Copy-Item -Recurse $sample (Join-Path $sessTamperDir 'pkg')
 $sessCsv = Join-Path $sessTamperDir 'pkg\sessions.csv'
 (Get-Content -LiteralPath $sessCsv -Raw) -replace 'covered_minutes', 'covered_minutes_x' | Set-Content -LiteralPath $sessCsv -Encoding UTF8 -NoNewline
 $tamperSessMsg = ''
-try { Import-JiumiExport -Path (Join-Path $sessTamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperSessMsg = "$($_.Exception.Message)" }
+try { Read-ExportPackage -Path (Join-Path $sessTamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperSessMsg = "$($_.Exception.Message)" }
 Test-Assert -Name '篡改 sessions 表头在导入处被拦' -Actual ($tamperSessMsg -like '*sessions.csv 缺少列 covered_minutes*') -Expected $true
 Remove-Item -LiteralPath $tamperRoot -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ''
 Write-Host '── 14. AppOps 文本解析 ───────────────────'
-. (Join-Path (Join-Path $root 'lib') 'device.ps1')
 $appops = ConvertFrom-AppOpsText -Lines @(
     'FINE_LOCATION: foreground',
     'READ_VO2_MAX: ignore',

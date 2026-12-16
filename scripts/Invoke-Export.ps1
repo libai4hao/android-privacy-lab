@@ -33,7 +33,7 @@ $ErrorActionPreference = 'Stop'
 if ($WaitSeconds -lt 2) { throw '-WaitSeconds 至少 2（脚本每 2 秒读一次远端大小）。' }
 
 $root = Split-Path -Parent $PSScriptRoot
-. (Join-Path (Join-Path $root 'lib') 'common.ps1')
+. (Join-Path (Join-Path $root 'lib') 'bootstrap.ps1')
 
 $config = Get-LabConfig
 $adb = Resolve-AdbPath -Config $config
@@ -117,7 +117,7 @@ if ($prev -gt 0 -and $localLength -ne $prev) {
     Write-Warning ("本地文件 " + $localLength + " 字节，与远端读到的 " + $prev + " 字节不一致，可能被截断；解压会失败或数据不全。")
 }
 
-$expanded = Expand-JiumiExport -Path $localZip -Config $config
+$expanded = Expand-ExportPackage -Path $localZip -Config $config
 Write-LabNote ("解压到 " + $expanded)
 
 $raw = Join-Path $expanded 'raw'

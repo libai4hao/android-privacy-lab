@@ -7,7 +7,7 @@
     New-AnalysisReport 只负责准备上下文、按固定顺序调各小节、写文件。
     加一节 = 写一个 Write-* + 在 New-AnalysisReport 里调一行；改一节不用碰其它小节。
 .NOTES
-    需要先 dot-source common.ps1 与 stats.ps1（配置、格式化、统计函数都在那边）。
+    由 bootstrap.ps1 按固定顺序加载（依赖 config / timewin / maps / format / export / stats 各模块）。
 #>
 
 Set-StrictMode -Version 2.0
@@ -18,13 +18,17 @@ function New-ReportContext {
         [Parameter(Mandatory = $true)]$Export,
         [Parameter(Mandatory = $true)]$Config,
         [int]$TopN = 15,
-        [int]$PairMinRows = 20,
-        [double]$PairMinRatio = 0.9,
+        # 0 = 读配置（settings.psd1 的 PairMinRows / PairMinRatio）；显式传正值才覆盖。
+        [int]$PairMinRows = 0,
+        [double]$PairMinRatio = 0,
         [string[]]$ExtraBy = @(),
         [string]$RateBasis = 'span',
         [switch]$Advise,
         $DeviceFingerprint
     )
+
+    if ($PairMinRows -le 0) { $PairMinRows = [int]$Config.Settings.PairMinRows }
+    if ($PairMinRatio -le 0) { $PairMinRatio = [double]$Config.Settings.PairMinRatio }
 
     $range = Get-ObservationRange -Export $Export
     $totalCalls = 0
@@ -222,7 +226,7 @@ function Write-Polling {
 
 function Write-PairedSources {
     param([Parameter(Mandatory = $true)]$Ctx)
-    $pairs = @(Get-PairedSources -Export $Ctx.Export -MinRows $Ctx.PairMinRows -MinMatchRatio $Ctx.PairMinRatio)
+    $pairs = @(Get-PairedSources -Export $Ctx.Export -MinRows $Ctx.PairMinRows -MinMatchRatio $Ctx.PairMinRatio -Config $Ctx.Config)
     if ($pairs.Count -eq 0) { return }
     $sb = $Ctx.Sb
     $sec = Get-NextSectionNumber -Ctx $Ctx
@@ -482,8 +486,9 @@ function New-AnalysisReport {
         [Parameter(Mandatory = $true)]$Config,
         [string]$OutFile,
         [int]$TopN = 15,
-        [int]$PairMinRows = 20,
-        [double]$PairMinRatio = 0.9,
+        # 0 = 读配置（settings.psd1 的 PairMinRows / PairMinRatio）。
+        [int]$PairMinRows = 0,
+        [double]$PairMinRatio = 0,
         [string[]]$ExtraBy = @(),
         [ValidateSet('span', 'covered')][string]$RateBasis = 'span',
         [switch]$Advise,

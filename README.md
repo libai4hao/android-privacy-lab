@@ -19,9 +19,15 @@ android-privacy-lab/
 │  ├─ categories.psd1        家族归属、op 分类、已知行为特征
 │  └─ local.psd1             本机覆盖（已 gitignore，见 local.psd1.example）
 ├─ lib/
-│  ├─ common.ps1             配置、adb、导出包读取、Markdown 渲染
-│  ├─ stats.ps1              三口径归属 + 轮询榜 + 成对识别 + 字节量/代理标签
-│  ├─ report.ps1             报告渲染（只拼 Markdown，不做统计）
+│  ├─ bootstrap.ps1          统一加载入口（按固定顺序 dot-source 下面各模块）
+│  ├─ config.ps1             配置加载（settings/categories/local 合并）、命令行列表摊平
+│  ├─ adb.ps1                定位 adb / 挑在线设备 / 执行命令 / 远端参数转义
+│  ├─ timewin.ps1            时间戳解析、时分键归一、时间窗口落点与裁剪
+│  ├─ maps.ps1               家族归属、op 分类、state/result 口径与图例
+│  ├─ format.ps1             Markdown 表格、数字/速率/字节格式化、中位数
+│  ├─ export.ps1             导出包：工作目录、文件名通配、解压、表头校验、读取
+│  ├─ stats.ps1              调用/访问/连接/域名四层归属 + 轮询榜 + 成对识别 + 字节量/代理标签
+│  ├─ report.ps1             报告渲染（Write-* 小节函数，只拼 Markdown，不做统计）
 │  ├─ abtest.ps1             等长窗口 A/B 对照
 │  └─ device.ps1             设备体检（停用/进程/分组/白名单/开关）
 ├─ scripts/

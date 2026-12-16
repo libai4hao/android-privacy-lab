@@ -28,10 +28,10 @@
     追加「可动作性」小节：只对 categories.psd1 里写了 Action 的已知进程给动作，不推断未知进程。
 
 .PARAMETER PairMinRows
-    成对取样判定的最少行数，缺省 20。报告脚注会写当前值。
+    成对取样判定的最少行数，缺省读配置（settings.psd1 的 PairMinRows，当前 20）。报告脚注会写当前值。
 
 .PARAMETER PairMinRatio
-    成对取样判定的时间戳重合比例（0~1），缺省 0.9。
+    成对取样判定的时间戳重合比例（0~1），缺省读配置（settings.psd1 的 PairMinRatio，当前 0.9）。
 
 .EXAMPLE
     .\scripts\Invoke-Analyze.ps1 -Export "<导出目录或 zip>" -Out .\out\report.md
@@ -48,8 +48,8 @@ param(
     # 不能用 ValidateSet：命令行里 "state,thread" 会作为一个字符串进来，先摊平再自己校验。
     [string[]]$ExtraBreakdown = @(),
     [string]$RateBasis = 'span',
-    [int]$PairMinRows = 20,
-    [double]$PairMinRatio = 0.9,
+    [int]$PairMinRows = 0,
+    [double]$PairMinRatio = 0,
     [switch]$Advise
 )
 
@@ -57,13 +57,12 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-. (Join-Path (Join-Path $root 'lib') 'common.ps1')
-. (Join-Path (Join-Path $root 'lib') 'stats.ps1')
-. (Join-Path (Join-Path $root 'lib') 'report.ps1')
-. (Join-Path (Join-Path $root 'lib') 'device.ps1')
+. (Join-Path (Join-Path $root 'lib') 'bootstrap.ps1')
 
 $config = Get-LabConfig
 if ($TopN -le 0) { $TopN = [int]$config.Settings.TopN }
+if ($PairMinRows -le 0) { $PairMinRows = [int]$config.Settings.PairMinRows }
+if ($PairMinRatio -le 0) { $PairMinRatio = [double]$config.Settings.PairMinRatio }
 
 # 单值参数先校验再读包：写错时不该先解压十几秒。
 $basisParts = @("$RateBasis" -split ',' | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ -ne '' })
@@ -71,7 +70,7 @@ if ($basisParts.Count -gt 1) { throw ("-RateBasis 只接受一个值，收到：
 $basis = $basisParts[0]
 if (@('span', 'covered') -notcontains $basis) { throw ("-RateBasis 只支持 span / covered，收到：$RateBasis") }
 
-$data = Import-JiumiExport -Path $Export -Config $config
+$data = Read-ExportPackage -Path $Export -Config $config
 $fullRange = if ($data.FirstTime) { "$($data.FirstTime) → $($data.LastTime)" } else { '（包里一条记录也没有）' }
 if ($Start -or $End) {
     $data = Select-ExportWindow -Export $data -Start $Start -End $End

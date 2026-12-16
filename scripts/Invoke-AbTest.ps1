@@ -49,8 +49,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-. (Join-Path (Join-Path $root 'lib') 'common.ps1')
-. (Join-Path (Join-Path $root 'lib') 'abtest.ps1')
+. (Join-Path (Join-Path $root 'lib') 'bootstrap.ps1')
 
 $config = Get-LabConfig
 
@@ -61,7 +60,7 @@ if ($layerParts.Count -gt 1) { throw ("-Layer 只接受一个值，收到：$Lay
 $Layer = $layerParts[0]
 if ($allowedLayers -notcontains $Layer) { throw ("-Layer 只支持 " + ($allowedLayers -join ' / ') + "，收到：$Layer") }
 
-$data = Import-JiumiExport -Path $Export -Config $config
+$data = Read-ExportPackage -Path $Export -Config $config
 $fullRange = if ($data.FirstTime) { "$($data.FirstTime) → $($data.LastTime)" } else { '（包里一条记录也没有）' }
 
 # 先落到具体时间点再校验长度：只写时分时按导出包自己的日期补，不看今天。
