@@ -14,8 +14,13 @@ jobs:
         shell: [pwsh, powershell]
     steps:
       - uses: actions/checkout@v7
-      - name: Self test (${{ matrix.shell }})
-        shell: ${{ matrix.shell }}
+      - name: Self test (Windows PowerShell 5.1)
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: ./tests/SelfTest.ps1
+      - name: Self test (PowerShell 7)
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
         run: ./tests/SelfTest.ps1
 
   script-analyzer:
