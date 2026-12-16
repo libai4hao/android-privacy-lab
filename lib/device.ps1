@@ -21,15 +21,18 @@ $script:BucketNames = @{
 
 function Get-DeviceFingerprint {
     <#
-        采集「哪台设备、哪个系统、哪个揪咪版本」，供分析报告抬头与跨包对比用。
+        采集「哪台设备、哪个系统、哪个数据源应用版本（明迹 / 旧版揪咪）」，供分析报告抬头与跨包对比用。
         全部只读，统一走 Invoke-Adb（测试可以打桩）。任何一步拿不到都降级为空串
         而不是中断分析——设备信息是加分项，没有它报告照出（离线分析传目录/zip
         时本来就没有设备可问）。
     #>
     param(
         [Parameter(Mandatory = $true)][string]$AdbPath,
-        [Parameter(Mandatory = $true)][string]$Serial
+        [Parameter(Mandatory = $true)][string]$Serial,
+        # 不传时按仓库配置读 AppPackageNames；测试可以直接传一个带 Settings 的假配置。
+        $Config
     )
+    if (-not $Config) { $Config = Get-LabConfig }
 
     $prop = {
         param($Name)
@@ -50,15 +53,19 @@ function Get-DeviceFingerprint {
     $rom = & $prop 'ro.build.version.oplusrom'
     if (-not $rom) { $rom = & $prop 'ro.oplus.version' }
 
-    $jiumi = ''
-    try {
-        $pkgLines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'dumpsys package com.ybblab.jiumi'))
-        $verLine = @($pkgLines | Select-String -Pattern 'versionName=([^\s]+)' | Select-Object -First 1)
-        if ($verLine) { $jiumi = $verLine.Matches[0].Groups[1].Value }
-    } catch [System.Exception] {
-        # 揪咪可能没装（dumpsys 对不存在的包输出 "Service not found" 或抛错）。
-        # 设备信息是加分项，这里刻意吞掉异常降级为空版本——分析不依赖它。
-        Write-Debug ('揪咪版本采集失败：' + $_.Exception.Message)
+    # 应用包名按配置顺序探测：明迹（新包名）在前，旧版揪咪兜底。
+    # dumpsys 对不存在的包输出 "Service not found" 或不含 versionName 的行，换下一个包名。
+    # 设备信息是加分项，异常吞掉降级为空版本——分析不依赖它。
+    $appVersion = ''
+    foreach ($pkgName in @($Config.Settings.AppPackageNames)) {
+        if ([string]::IsNullOrWhiteSpace("$pkgName")) { continue }
+        try {
+            $pkgLines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('dumpsys package ' + $pkgName)))
+            $verLine = @($pkgLines | Select-String -Pattern 'versionName=([^\s]+)' | Select-Object -First 1)
+            if ($verLine) { $appVersion = $verLine.Matches[0].Groups[1].Value; break }
+        } catch [System.Exception] {
+            Write-Debug ('应用版本采集失败（' + $pkgName + '）：' + $_.Exception.Message)
+        }
     }
 
     $device = ''
@@ -67,8 +74,8 @@ function Get-DeviceFingerprint {
     if ($rom) { $device += ' / ' + $rom }
 
     return [pscustomobject]@{
-        Device   = $device
-        JiumiVersion = $jiumi
+        Device     = $device
+        AppVersion = $appVersion
     }
 }
 

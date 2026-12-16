@@ -52,7 +52,7 @@ function New-AnalysisReport {
     [void]$sb.AppendLine('- 记录规模：调用 ' + (Format-Number $totalCalls) + ' 次 / ' + (Format-Number $Export.Calls.Count) + ' 行；权限访问 ' + (Format-Number $totalAccess) + ' 次 / ' + (Format-Number $Export.Accesses.Count) + ' 行；网络连接 ' + (Format-Number $totalConn) + ' 个（sockets 求和） / ' + (Format-Number $Export.Connections.Count) + ' 行')
     if ($DeviceFingerprint -and "$($DeviceFingerprint.Device)") {
         $fingerprint = '设备：' + $DeviceFingerprint.Device
-        if ("$($DeviceFingerprint.JiumiVersion)") { $fingerprint += ' / 揪咪 ' + $DeviceFingerprint.JiumiVersion }
+        if ("$($DeviceFingerprint.AppVersion)") { $fingerprint += ' / 揪咪 ' + $DeviceFingerprint.AppVersion }
         [void]$sb.AppendLine('- ' + $fingerprint)
     } else {
         [void]$sb.AppendLine('- 设备：未采集（本次分析没有可用的 adb 连接；跨机型对比前先补上机型与系统版本）')

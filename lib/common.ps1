@@ -446,6 +446,22 @@ function Get-WorkDirectory {
     return $full
 }
 
+function Test-ExportFileName {
+    <# 判断一个路径（取文件名部分）是否命中导出包通配，如 mingji-*.zip / jiumi-*.zip。 #>
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Name,
+        [Parameter(Mandatory = $true)][string[]]$Patterns
+    )
+    $leaf = ($Name.Trim() -split '/')[-1]
+    foreach ($pattern in @($Patterns)) {
+        if ([string]::IsNullOrWhiteSpace("$pattern")) { continue }
+        # [regex]::Escape 之后只剩 \* 需要还原成通配；其余字符按字面匹配（包括点号）。
+        $regex = '^' + [regex]::Escape("$pattern").Replace('\*', '[^/]*') + '$'
+        if ($leaf -match $regex) { return $true }
+    }
+    return $false
+}
+
 function Expand-JiumiExport {
     <# 把导出目录或 zip 解到工作目录，返回含 raw/*.csv 的目录。 #>
     param(

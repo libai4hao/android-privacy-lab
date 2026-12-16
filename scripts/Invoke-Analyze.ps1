@@ -100,7 +100,7 @@ $deviceInfo = $null
 try {
     $adbPath = Resolve-AdbPath -Config $config
     $serial = Resolve-DeviceSerial -Config $config -AdbPath $adbPath
-    $deviceInfo = Get-DeviceFingerprint -AdbPath $adbPath -Serial $serial
+    $deviceInfo = Get-DeviceFingerprint -AdbPath $adbPath -Serial $serial -Config $config
 } catch {
     Write-LabNote ('设备信息未采集（' + $_.Exception.Message.Split("`n")[0].Trim() + '）')
 }
@@ -127,7 +127,7 @@ try {
         次每分     = if ($topPoll) { $topPoll.PerMinute } else { '' }
         频率口径   = $basis
         设备       = if ($deviceInfo -and "$($deviceInfo.Device)") { $deviceInfo.Device } else { '未采集' }
-        揪咪版本   = if ($deviceInfo) { "$($deviceInfo.JiumiVersion)" } else { '' }
+        揪咪版本   = if ($deviceInfo) { "$($deviceInfo.AppVersion)" } else { '' }
     }
     $utf8Bom = New-Object System.Text.UTF8Encoding($true)
     $exists = Test-Path -LiteralPath $indexPath

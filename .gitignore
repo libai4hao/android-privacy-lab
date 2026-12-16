@@ -10,6 +10,7 @@ config/local.psd1
 tmp/
 export-*/
 jiumi-*.zip
+mingji-*.zip
 
 # 编辑器 / 系统
 .vscode/

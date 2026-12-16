@@ -6,8 +6,16 @@
     # 目标设备序列号。留空则使用 adb 当前唯一在线的设备，多台在线时直接报错要求指定。
     DeviceSerial = ''
 
-    # 手机侧导出包所在目录（揪咪「全部文件」默认落到内部存储根目录）。
+    # 手机侧导出包所在目录（明迹 / 旧版揪咪「全部文件」默认落到内部存储根目录）。
     DeviceExportDir = '/sdcard'
+
+    # ── 数据源应用 ───────────────────────────────────────────────
+    # 数据源应用的包名，按顺序探测，第一个装了的生效；用于设备指纹里的应用版本。
+    # 新包名（明迹 com.libai4hao.mingji）在前，旧包名（揪咪 com.ybblab.jiumi）兜底。
+    AppPackageNames = @('com.libai4hao.mingji', 'com.ybblab.jiumi')
+
+    # 手机侧导出包文件名通配（只匹配文件名，不含目录）。明迹新包是 mingji-*.zip，旧版揪咪是 jiumi-*.zip。
+    ExportFilePatterns = @('mingji-*.zip', 'jiumi-*.zip')
 
     # ── 本地工作区 ───────────────────────────────────────────────
     # 导出包拉回后的解压目录。留空则用 %TEMP%\privacy-lab。
@@ -22,6 +30,11 @@
 
     # 报告默认列出的条目数。
     TopN = 15
+
+    # 成对取样判定的默认阈值：最少比对行数、时间戳重合比例（0~1）。
+    # Invoke-Analyze 的 -PairMinRows / -PairMinRatio 显式传值时优先用传值。
+    PairMinRows = 20
+    PairMinRatio = 0.9
 
     # 归属家族判定失败时的兜底名称。
     DefaultFamily = '其他'

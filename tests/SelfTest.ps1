@@ -46,6 +46,9 @@ Test-Assert -Name '家族：未知名' -Actual (ConvertTo-Family -Name 'com.exam
 Test-Assert -Name 'op 分类：fine_location' -Actual (Resolve-OpCategory -Op 'android:fine_location' -Config $config).Name -Expected '位置'
 Test-Assert -Name 'op 分类：get_usage_stats' -Actual (Resolve-OpCategory -Op 'android:get_usage_stats' -Config $config).Name -Expected '使用记录'
 Test-Assert -Name 'op 敏感性：camera' -Actual (Resolve-OpCategory -Op 'android:camera' -Config $config).Sensitive -Expected $true
+# 数据源已从揪咪改名为明迹（包名与导出文件名都变了），配置必须认新包名、也兼容旧包名。
+Test-Assert -Name '配置：明迹包名优先' -Actual ($config.Settings.AppPackageNames[0]) -Expected 'com.libai4hao.mingji'
+Test-Assert -Name '配置：导出通配含明迹' -Actual (@($config.Settings.ExportFilePatterns) -contains 'mingji-*.zip') -Expected $true
 
 Write-Host ''
 Write-Host '── 2. 时间解析 ───────────────────────────'
@@ -92,6 +95,12 @@ Test-Assert -Name '调用次数合计' -Actual $totalCalls -Expected 65
 $range = Get-ObservationRange -Export $export
 Test-Assert -Name '窗口分钟数' -Actual ([Math]::Round($range.Minutes, 1)) -Expected 4.5
 Test-Assert -Name '监测覆盖分钟数' -Actual $range.CoveredMinutes -Expected 4
+
+# 导出包文件名通配：明迹新包（mingji-*.zip）与旧版揪咪（jiumi-*.zip）都要认，别的 zip 不认。
+$exportPatterns = @('mingji-*.zip', 'jiumi-*.zip')
+Test-Assert -Name '导出文件名：明迹新包' -Actual (Test-ExportFileName -Name 'mingji-20261217-0912-all.zip' -Patterns $exportPatterns) -Expected $true
+Test-Assert -Name '导出文件名：旧版揪咪包' -Actual (Test-ExportFileName -Name '/sdcard/我的文件/jiumi-20261214-2147-all.zip' -Patterns $exportPatterns) -Expected $true
+Test-Assert -Name '导出文件名：无关 zip 不认' -Actual (Test-ExportFileName -Name 'backup-2026.zip' -Patterns $exportPatterns) -Expected $false
 
 Write-Host ''
 Write-Host '── 4. 归属统计 ───────────────────────────'
@@ -417,31 +426,46 @@ Test-Assert -Name '设备：Doze 白名单整段匹配' -Actual (Test-DozeWhitel
 Test-Assert -Name '设备：白名单不误命中前缀' -Actual (Test-DozeWhitelisted -Package 'com.tencent' -AdbPath 'stub' -Serial 'x') -Expected $false
 Test-Assert -Name '设备：停用包列表' -Actual ((Get-DisabledPackages -AdbPath 'stub' -Serial 'x') -join ',') -Expected 'com.heytap.accessory,com.oplus.dmp'
 
-# 设备指纹：报告抬头要写「哪台设备、哪个系统、哪个揪咪版本」。fixture 值抄自真机 getprop。
+# 设备指纹：报告抬头要写「哪台设备、哪个系统、哪个数据源应用版本」。fixture 值抄自真机 getprop。
 ${function:Invoke-Adb} = New-AdbStub @{
     'getprop ro.product.brand'  = @('OnePlus')
     'getprop ro.product.model'  = @('PKG110')
     'getprop ro.build.version.release' = @('17')
     'getprop ro.build.version.oplusrom' = @('V17.0.0')
-    'dumpsys package com.ybblab.jiumi'  = @('    versionCode=35 minSdk=30 targetSdk=35', '    versionName=0.15.6')
+    'dumpsys package com.libai4hao.mingji' = @('    versionCode=41 minSdk=30 targetSdk=35', '    versionName=0.16.2')
+    'dumpsys package com.ybblab.jiumi'  = @('Service not found')
 }
 $fp = Get-DeviceFingerprint -AdbPath 'stub' -Serial 'x'
 Test-Assert -Name '设备指纹：机型' -Actual $fp.Device -Expected 'OnePlus PKG110 / Android 17 / V17.0.0'
-Test-Assert -Name '设备指纹：揪咪版本' -Actual $fp.JiumiVersion -Expected '0.15.6'
+Test-Assert -Name '设备指纹：明迹版本' -Actual $fp.AppVersion -Expected '0.16.2'
 ${function:Invoke-Adb} = $savedInvokeAdb
 
-# marketname 为空时靠 brand+model 兜底；揪咪没装时版本留空。
+# 旧版揪咪（com.ybblab.jiumi）仍要能采到版本：新包名没装时回退旧包名。
+${function:Invoke-Adb} = New-AdbStub @{
+    'getprop ro.product.brand'  = @('OnePlus')
+    'getprop ro.product.model'  = @('PKG110')
+    'getprop ro.build.version.release' = @('17')
+    'getprop ro.build.version.oplusrom' = @('V17.0.0')
+    'dumpsys package com.libai4hao.mingji' = @('Service not found')
+    'dumpsys package com.ybblab.jiumi'  = @('    versionCode=35 minSdk=30 targetSdk=35', '    versionName=0.15.6')
+}
+$fpLegacy = Get-DeviceFingerprint -AdbPath 'stub' -Serial 'x'
+Test-Assert -Name '设备指纹：旧包名回退' -Actual $fpLegacy.AppVersion -Expected '0.15.6'
+${function:Invoke-Adb} = $savedInvokeAdb
+
+# marketname 为空时靠 brand+model 兜底；两个包名都没装时版本留空。
 ${function:Invoke-Adb} = New-AdbStub @{
     'getprop ro.product.brand'  = @('OnePlus')
     'getprop ro.product.model'  = @('PKG110')
     'getprop ro.build.version.release' = @('17')
     'getprop ro.build.version.oplusrom' = @('')
     'getprop ro.oplus.version'  = @('ColorOS V15.0.1')
+    'dumpsys package com.libai4hao.mingji' = @('Service not found')
     'dumpsys package com.ybblab.jiumi'  = @('Service not found')
 }
 $fp2 = Get-DeviceFingerprint -AdbPath 'stub' -Serial 'x'
 Test-Assert -Name '设备指纹：rom 回退 ro.oplus.version' -Actual $fp2.Device -Expected 'OnePlus PKG110 / Android 17 / ColorOS V15.0.1'
-Test-Assert -Name '设备指纹：揪咪未装留空' -Actual $fp2.JiumiVersion -Expected ''
+Test-Assert -Name '设备指纹：未装应用留空' -Actual $fp2.AppVersion -Expected ''
 ${function:Invoke-Adb} = $savedInvokeAdb
 
 # 进程存活：ps -A 的 PID/NAME 两列；模式按字面匹配。
