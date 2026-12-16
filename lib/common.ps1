@@ -200,10 +200,13 @@ function ConvertTo-LabDateTime {
         不固定文化时，默认历法不是公历的区域设置（如 fa-IR）会把 ISO 串**静默**解析成
         错误的日期——比报错糟得多。解析失败直接抛，给出值本身，方便定位是哪行数据。
         不用 4 参 TryParse：.NET Framework 5.1 没有这个重载，Parse + try/catch 两边通吃。
+        带偏移量的时间戳取日志里的墙上时钟（DateTimeOffset.DateTime），不转成本机时区：
+        否则在非 +08:00 的机器 / CI 上，同一份导出包会落到前一天或后一天，
+        与全链路按时间字符串前缀（yyyy-MM-ddTHH:mm:ss）比较的口径对不上。
     #>
     param([Parameter(Mandatory = $true)][string]$Value)
     try {
-        return [datetime]::Parse($Value, [System.Globalization.CultureInfo]::InvariantCulture)
+        return [datetimeoffset]::Parse($Value, [System.Globalization.CultureInfo]::InvariantCulture).DateTime
     } catch {
         throw ("时间戳解析失败（已按 InvariantCulture 尝试）：'$Value'。揪咪日志的 time / start / end 应为 ISO 8601 格式，这条数据可能坏了。")
     }

@@ -50,6 +50,8 @@ Test-Assert -Name 'op 敏感性：camera' -Actual (Resolve-OpCategory -Op 'andro
 Write-Host ''
 Write-Host '── 2. 时间解析 ───────────────────────────'
 Test-Assert -Name 'ISO 带时区' -Actual (ConvertTo-TimeKey -Value '2026-12-14T21:45:12+08:00') -Expected '2026-12-14T21:45:12'
+# 带偏移量的时间戳取日志里的墙上时钟，不转本机时区；否则非 +08:00 的机器 / CI 会整体偏一天。
+Test-Assert -Name '非东八区偏移不转本机时区' -Actual (ConvertTo-LabDateTime '2026-12-14T10:00:00-05:00').ToString('yyyy-MM-ddTHH:mm:ss') -Expected '2026-12-14T10:00:00'
 Test-Assert -Name '日期+时分' -Actual (ConvertTo-TimeKey -Value '2026-12-14 21:45') -Expected '2026-12-14T21:45:00'
 Test-Assert -Name '只给时分' -Actual (ConvertTo-TimeKey -Value '21:45').Substring(11) -Expected '21:45:00'
 Test-Assert -Name '单位数小时补零' -Actual (ConvertTo-TimeKey -Value '9:05' -Anchor ([datetime]'2026-12-14')).Substring(11) -Expected '09:05:00'
