@@ -13,7 +13,7 @@ jobs:
       matrix:
         shell: [pwsh, powershell]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Self test (${{ matrix.shell }})
         shell: ${{ matrix.shell }}
         run: ./tests/SelfTest.ps1
@@ -21,7 +21,7 @@ jobs:
   script-analyzer:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install PSScriptAnalyzer
         shell: pwsh
         run: Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
