@@ -661,6 +661,20 @@ function Format-Rate {
     return ('{0:N1}' -f [double]$Value)
 }
 
+function Format-Fixed {
+    <#
+        固定小数位 + 四舍五入（AwayFromZero）+ InvariantCulture。
+        .NET Framework 与 .NET Core 的 {0:N1} 中点舍入规则不同（4.25 在 5.1 是 4.3、在 7 是 4.2），
+        不显式指定的话同一份数据在 PowerShell 5.1 与 7 下报告会差最后一位，golden 与逐字节对比就跨不了版本。
+    #>
+    param(
+        [Parameter(Mandatory = $true)][double]$Value,
+        [Parameter(Mandatory = $true)][int]$Digits
+    )
+    $rounded = [Math]::Round($Value, $Digits, [MidpointRounding]::AwayFromZero)
+    return $rounded.ToString('N' + $Digits, [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
 function Format-Bytes {
     <# 字节数 → 人能读的 B / KB / MB / GB（1 KB = 1024 B，和 adb/netstat 的口径一致）。
        档位切换按舍入后的值算（1MB 档从 1023.5 KB 起），避免 1048575 B 显示成 1,024.0 KB；
@@ -668,11 +682,11 @@ function Format-Bytes {
        负数不该出现（字节数无负值），出现时按 B 原样吐出来，别让 -512 被错当成 512。 #>
     param($Value)
     $v = [double]$Value
-    if ($v -lt 0) { return ('{0:N0} B' -f $v) }
-    if ($v -ge 1GB) { return ('{0:N2} GB' -f ($v / 1GB)) }
-    if ($v -ge 1KB * 1023.5) { return ('{0:N2} MB' -f ($v / 1MB)) }
-    if ($v -ge 1KB) { return ('{0:N1} KB' -f ($v / 1KB)) }
-    return ('{0:N0} B' -f $v)
+    if ($v -lt 0) { return ((Format-Fixed -Value $v -Digits 0) + ' B') }
+    if ($v -ge 1GB) { return ((Format-Fixed -Value ($v / 1GB) -Digits 2) + ' GB') }
+    if ($v -ge 1KB * 1023.5) { return ((Format-Fixed -Value ($v / 1MB) -Digits 2) + ' MB') }
+    if ($v -ge 1KB) { return ((Format-Fixed -Value ($v / 1KB) -Digits 1) + ' KB') }
+    return ((Format-Fixed -Value $v -Digits 0) + ' B')
 }
 
 function Write-LabNote {
