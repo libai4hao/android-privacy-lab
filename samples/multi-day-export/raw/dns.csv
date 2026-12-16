@@ -1,0 +1,3 @@
+time,time_ms,end_time,uid,domain,query_type,answers,result,lookups
+2026-12-13T22:10:00+08:00,1797171000000,2026-12-13T22:10:00+08:00,10201,poll.example.com,1,203.0.113.5,0,4
+2026-12-15T00:03:00+08:00,1797264180000,2026-12-15T00:03:00+08:00,10202,dual.example.com,1,,0,2

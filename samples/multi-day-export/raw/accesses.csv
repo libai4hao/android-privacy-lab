@@ -1,0 +1,5 @@
+time,time_ms,end_time,op,uid,package,attribution,count,state,screen_on,result,proxied,source
+2026-12-13T22:30:00+08:00,1797172200000,2026-12-13T22:30:00+08:00,android:fine_location,10201,com.demo.poll,,3,bg,true,0,false,live
+2026-12-14T00:30:00+08:00,1797179400000,2026-12-14T00:30:00+08:00,android:get_usage_stats,10201,com.demo.poll,,5,bg,true,3,false,live
+2026-12-15T00:01:00+08:00,1797264060000,2026-12-15T00:01:00+08:00,android:camera,10202,com.demo.dual,,2,fgsvc,true,0,false,live
+2026-12-15T00:02:00+08:00,1797264120000,2026-12-15T00:02:00+08:00,android:camera,10202,com.demo.dual,com.android.systemui,1,bg,true,0,true,live

@@ -42,9 +42,15 @@ android-privacy-lab/
 │  ├─ 设备操作手册.md        UI 自动化与导出日志的踩坑清单
 │  └─ 分享-方法论底稿.md     对外文章底稿（素材取自实测记录）
 ├─ PSScriptAnalyzerSettings.psd1  静态检查基线（CI 与本地共用）
-├─ samples/                  脱敏的最小导出样例（自检用）
-├─ tests/SelfTest.ps1        离线自检，不依赖手机
-├─ .github/workflows/        CI：5.1 / 7 两遍自检 + 静态分析
+├─ samples/
+│  ├─ mini-export/           脱敏的最小导出样例（默认自检夹具）
+│  └─ multi-day-export/      合成样例：多天 / 跨零点 / 监测断档 / monitor_events / 成对来源
+├─ tests/
+│  ├─ SelfTest.ps1           离线自检总入口（-Filter 04 可只跑一组）
+│  ├─ lib/TestHarness.ps1    Test-Assert 与 New-AdbStub
+│  ├─ cases/                 按主题拆分的用例（01..16）
+│  └─ fixtures/report-golden.md  报告逐字节基线
+├─ .github/workflows/        CI：5.1 / 7 × 默认时区 / UTC 自检 + 静态分析
 └─ out/                      报告输出目录（已 gitignore）
 ```
 
