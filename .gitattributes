@@ -1,0 +1,4 @@
+# .ps1/.psd1 统一 LF（配合 UTF-8 BOM），跨 Windows 机器 checkout 不受 core.autocrlf 影响。
+# 测试 fixture 等数据文件不在这里强制，保持它们自己的换行约定。
+*.ps1 text eol=lf
+*.psd1 text eol=lf

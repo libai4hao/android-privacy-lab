@@ -44,6 +44,9 @@ if ([string]::IsNullOrWhiteSpace($exportDir)) { $exportDir = '/sdcard' }
 
 $exportPatterns = @($config.Settings.ExportFilePatterns | Where-Object { -not [string]::IsNullOrWhiteSpace("$_") })
 if ($exportPatterns.Count -eq 0) { $exportPatterns = @('mingji-*.zip', 'jiumi-*.zip') }
+# 超时值要在分支外先算好：-Name 路径会跳过下面的 find 分支，但后面 ls/等大小/pull 都要用。
+$adbTimeout = Get-AdbTimeoutSeconds -Config $config
+$adbPullTimeout = Get-AdbTimeoutSeconds -Config $config -Kind Pull
 
 if (-not $Name) {
     # 系统存档器会把包存到用户选的目录（实测常落在「我的文件」这类带空格的目录），
@@ -52,8 +55,6 @@ if (-not $Name) {
     # 文件名通配来自配置，但同样走统一转义：以后配置里出现空格/单引号也不会把远端命令拼坏。
     $nameExpr = ($exportPatterns | ForEach-Object { '-name ' + (ConvertTo-RemoteArg $_) }) -join ' -o '
     $findCmd = 'find -L ' + (ConvertTo-RemoteArg $exportDir) + ' -maxdepth 3 -type f \( ' + $nameExpr + ' \) 2>/dev/null'
-    $adbTimeout = [int]$config.Settings.AdbTimeoutSec
-    $adbPullTimeout = [int]$config.Settings.AdbPullTimeoutSec
     $listing = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', $findCmd) -TimeoutSec $adbTimeout
     $candidates = @($listing | Where-Object { Test-ExportFileName -Name "$_" -Patterns $exportPatterns } | ForEach-Object { "$_".Trim() })
     if ($candidates.Count -eq 0) {

@@ -83,19 +83,20 @@ $root = Split-Path -Parent $PSScriptRoot
 $config = Get-LabConfig
 $adb = Resolve-AdbPath -Config $config
 $serial = Resolve-DeviceSerial -Config $config -AdbPath $adb
-$adbTimeout = [int]$config.Settings.AdbTimeoutSec
+$adbTimeout = Get-AdbTimeoutSeconds -Config $config
+$adbPullTimeout = Get-AdbTimeoutSeconds -Config $config -Kind Pull
 
 function Get-UiSnapshot {
     <# dump 到手机临时文件再拉回来；返回 [xml]。失败时带上 adb 的真实输出，不把 pull 失败误报成 dump 失败。 #>
-    param([string]$AdbPath, [string]$Serial, [int]$TimeoutSec = 30)
+    param([string]$AdbPath, [string]$Serial, [int]$TimeoutSec = 30, [int]$PullTimeoutSec = 300)
 
     $remote = '/sdcard/lab-uitap.xml'
-    # 先删旧文件：上一次残留的 xml 会在本次 dump 失败时被拉回来，点错界面比报错更糟。
-    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('rm -f ' + $remote)) -TimeoutSec $TimeoutSec | Out-Null
-    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('uiautomator dump ' + $remote)) -TimeoutSec $TimeoutSec | Out-Null
     $local = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-uitap-' + [guid]::NewGuid().ToString('N') + '.xml')
     try {
-        $pull = Invoke-ProcessCapture -FilePath $AdbPath -ArgumentList @('-s', $Serial, 'pull', $remote, $local) -TimeoutSec $TimeoutSec -Label 'adb pull'
+        # 先删旧文件：上一次残留的 xml 会在本次 dump 失败时被拉回来，点错界面比报错更糟。
+        Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('rm -f ' + $remote)) -TimeoutSec $TimeoutSec | Out-Null
+        Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('uiautomator dump ' + $remote)) -TimeoutSec $TimeoutSec | Out-Null
+        $pull = Invoke-ProcessCapture -FilePath $AdbPath -ArgumentList @('-s', $Serial, 'pull', $remote, $local) -TimeoutSec $PullTimeoutSec -Label 'adb pull'
         if ($pull.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $local)) {
             $detail = ($pull.Lines -join ' | ').Trim()
             throw ('uiautomator dump / pull 失败（界面可能是纯 SurfaceView 或处于动画中）' + $(if ($detail) { '：' + $detail } else { '' }))
@@ -104,7 +105,9 @@ function Get-UiSnapshot {
     } finally {
         # 解析失败（[xml] 抛错）时也要把本地临时文件收掉。
         if (Test-Path -LiteralPath $local) { Remove-Item -LiteralPath $local -Force -ErrorAction SilentlyContinue }
-        Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('rm -f ' + $remote)) -TimeoutSec $TimeoutSec | Out-Null
+        # 清理失败（如设备刚掉线）不能覆盖原始异常。
+        try { Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('rm -f ' + $remote)) -TimeoutSec $TimeoutSec | Out-Null }
+        catch { Write-Debug ('清理远端临时 xml 失败：' + $_.Exception.Message) }
     }
 }
 
@@ -121,7 +124,7 @@ function Get-NodeCenter {
 # 只有列表/按文字点击需要控件树；坐标点击、按键、滑动不必 dump（SurfaceView 会 dump 失败）。
 $nodes = @()
 if ($PSCmdlet.ParameterSetName -eq 'List' -or $PSCmdlet.ParameterSetName -eq 'Text') {
-    $xml = Get-UiSnapshot -AdbPath $adb -Serial $serial -TimeoutSec $adbTimeout
+    $xml = Get-UiSnapshot -AdbPath $adb -Serial $serial -TimeoutSec $adbTimeout -PullTimeoutSec $adbPullTimeout
     $nodes = @($xml.SelectNodes('//node[@text!=""]'))
 }
 
@@ -143,33 +146,33 @@ switch ($PSCmdlet.ParameterSetName) {
 
         $center = Get-NodeCenter -Bounds $target.bounds
         if (-not $center) { throw ("控件 bounds 解析失败（" + $target.bounds + "），不敢盲点。") }
-        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input tap ' + $center.X + ' ' + $center.Y)) | Out-Null
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input tap ' + $center.X + ' ' + $center.Y)) -TimeoutSec $adbTimeout | Out-Null
         Start-Sleep -Seconds 1
 
         if ($Clear -gt 0) {
             $cmds = @()
             for ($i = 0; $i -lt $Clear; $i++) { $cmds += 'input keyevent 67' }
-            Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ($cmds -join '; ')) | Out-Null
+            Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ($cmds -join '; ')) -TimeoutSec $adbTimeout | Out-Null
             Start-Sleep -Milliseconds 500
         }
         if ($Type) {
             if ($Type -match '[^\x20-\x7E]') { throw 'input text 只支持 ASCII，中文请改用 -Text 点已有控件' }
             if ($Type -match '\.') { Write-Warning 'input text 会吞掉点号，输入后请用 -List 回读确认' }
             # 单引号包裹：空格、&、;、$ 这些字符否则会被手机上的 sh 当成命令分隔符。
-            Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input text ' + (ConvertTo-RemoteArg $Type))) | Out-Null
+            Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input text ' + (ConvertTo-RemoteArg $Type))) -TimeoutSec $adbTimeout | Out-Null
         }
         Start-Sleep -Seconds $Wait
     }
     'Tap' {
-        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input tap ' + $TapX + ' ' + $TapY)) | Out-Null
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input tap ' + $TapX + ' ' + $TapY)) -TimeoutSec $adbTimeout | Out-Null
         Start-Sleep -Seconds $Wait
     }
     'Key' {
-        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input keyevent ' + $Key)) | Out-Null
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('input keyevent ' + $Key)) -TimeoutSec $adbTimeout | Out-Null
         Start-Sleep -Seconds $Wait
     }
     'Swipe' {
-        $size = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', 'wm size')
+        $size = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', 'wm size') -TimeoutSec $adbTimeout
         $w = 1080; $h = 2400
         if ("$size" -match '(\d+)x(\d+)') { $w = [int]$Matches[1]; $h = [int]$Matches[2] }
         $cx = [int]($w / 2); $cy = [int]($h / 2)
@@ -181,7 +184,7 @@ switch ($PSCmdlet.ParameterSetName) {
             'right' { $args2 = @(($cx - $dx), $cy, ($cx + $dx), $cy) }
         }
         $cmd = "input swipe $($args2[0]) $($args2[1]) $($args2[2]) $($args2[3]) 400"
-        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', $cmd) | Out-Null
+        Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', $cmd) -TimeoutSec $adbTimeout | Out-Null
         Start-Sleep -Seconds $Wait
     }
 }

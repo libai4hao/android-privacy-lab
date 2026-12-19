@@ -83,6 +83,19 @@ Test-Assert -Name '无设备时明迹版本标未采集' -Actual ($idxLines[2] -
 Test-Assert -Name 'ExtraBreakdown 重复值只出一次小节' -Actual (([regex]::Matches([System.IO.File]::ReadAllText($idxReport1), '调用维度：state')).Count) -Expected 1
 Remove-Item -LiteralPath $indexDir -Recurse -Force -ErrorAction SilentlyContinue
 
+# 旧索引里带未知额外列时：保留该列，且升级后再次运行直接追加、不再整表重写。
+$indexDirExtra = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-index2-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $indexDirExtra -Force | Out-Null
+$extraIndex = Join-Path $indexDirExtra 'index.csv'
+[System.IO.File]::WriteAllText($extraIndex, ("时间,导出包,调用次数,设备,备注`r`n" + "2026-01-02 00:00:00,old2.zip,7,旧设备2,旧备注`r`n"), $utf8Bom)
+& $analyzeScript -Export $expanded -Out (Join-Path $indexDirExtra 'r1.md') -NoDevice -ErrorAction Stop 6>$null | Out-Null
+& $analyzeScript -Export $expanded -Out (Join-Path $indexDirExtra 'r2.md') -NoDevice -ErrorAction Stop 6>$null | Out-Null
+$extraLines = @(([System.IO.File]::ReadAllText($extraIndex, [System.Text.Encoding]::UTF8)) -split "`r?`n" | Where-Object { $_ -ne '' })
+Test-Assert -Name '额外列保留在表头末尾' -Actual ($extraLines[0] -eq '时间,导出包,起始,结束,调用次数,Top轮询者,次每分,频率口径,设备,明迹版本,备注') -Expected $true
+Test-Assert -Name '额外列旧值保留' -Actual ($extraLines[1] -eq '2026-01-02 00:00:00,old2.zip,,,7,,,,旧设备2,,旧备注') -Expected $true
+Test-Assert -Name '升级后再次运行继续追加' -Actual ($extraLines.Count -eq 4) -Expected $true
+Remove-Item -LiteralPath $indexDirExtra -Recurse -Force -ErrorAction SilentlyContinue
+
 # adb / 子进程统一超时与参数转义。
 $psExe = (Get-Process -Id $PID).Path
 Test-Assert -Name '子进程参数含空格加引号' -Actual (ConvertTo-ProcessArgument 'a b') -Expected '"a b"'
@@ -90,6 +103,17 @@ Test-Assert -Name '子进程参数空串加引号' -Actual (ConvertTo-ProcessArg
 Test-Assert -Name '子进程参数引号转义' -Actual (ConvertTo-ProcessArgument 'a"b') -Expected '"a\"b"'
 $capEcho = Invoke-ProcessCapture -FilePath $env:ComSpec -ArgumentList @('/c', 'echo', 'hi-there') -TimeoutSec 15 -Label 'echo-test'
 Test-Assert -Name '子进程输出与退出码捕获' -Actual (($capEcho.ExitCode -eq 0) -and (@($capEcho.Lines | Where-Object { $_.Trim() -eq 'hi-there' }).Count -eq 1)) -Expected $true
+$capFail = Invoke-ProcessCapture -FilePath $env:ComSpec -ArgumentList @('/c', 'exit', '3') -TimeoutSec 15 -Label 'exit-test'
+Test-Assert -Name '子进程非零退出码捕获' -Actual $capFail.ExitCode -Expected 3
+$fakeTimeoutCfg = [pscustomobject]@{ Settings = [pscustomobject]@{ AdbTimeoutSec = 45; AdbPullTimeoutSec = 600 } }
+Test-Assert -Name '配置超时读取（命令/pull）' -Actual ("$(Get-AdbTimeoutSeconds -Config $fakeTimeoutCfg)/$(Get-AdbTimeoutSeconds -Config $fakeTimeoutCfg -Kind Pull)") -Expected '45/600'
+$fakeBadTimeoutCfg = [pscustomobject]@{ Settings = [pscustomobject]@{ AdbTimeoutSec = 'abc'; AdbPullTimeoutSec = 0 } }
+Test-Assert -Name '非法超时回退默认' -Actual ("$(Get-AdbTimeoutSeconds -Config $fakeBadTimeoutCfg)/$(Get-AdbTimeoutSeconds -Config $fakeBadTimeoutCfg -Kind Pull)") -Expected '30/300'
+$fakeEmptyTimeoutCfg = [pscustomobject]@{ Settings = [pscustomobject]@{} }
+Test-Assert -Name '缺省超时回退默认' -Actual ("$(Get-AdbTimeoutSeconds -Config $fakeEmptyTimeoutCfg)/$(Get-AdbTimeoutSeconds -Config $fakeEmptyTimeoutCfg -Kind Pull)") -Expected '30/300'
+# Get-LabConfig 返回的 Settings 是 Hashtable（不是 PSCustomObject），两条路径都要能读到配置值。
+$fakeHashTimeoutCfg = [pscustomobject]@{ Settings = @{ AdbTimeoutSec = 51; AdbPullTimeoutSec = 700 } }
+Test-Assert -Name 'Hashtable 配置超时读取' -Actual ("$(Get-AdbTimeoutSeconds -Config $fakeHashTimeoutCfg)/$(Get-AdbTimeoutSeconds -Config $fakeHashTimeoutCfg -Kind Pull)") -Expected '51/700'
 $slowMsg = ''
 try {
     Invoke-ProcessCapture -FilePath $psExe -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 5') -TimeoutSec 1 -Label 'sleep-test' | Out-Null

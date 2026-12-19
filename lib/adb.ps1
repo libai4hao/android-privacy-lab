@@ -33,6 +33,30 @@ function Resolve-AdbPath {
     throw '未找到 adb.exe。请在 config/local.psd1 里设置 AdbPath，或把 platform-tools 加入 PATH。'
 }
 
+function Get-AdbTimeoutSeconds {
+    <# 从配置读 adb 超时秒数（Command=AdbTimeoutSec 默认 30；Pull=AdbPullTimeoutSec 默认 300）；非法/缺失值回退默认。 #>
+    param(
+        $Config,
+        [ValidateSet('Command', 'Pull')][string]$Kind = 'Command'
+    )
+    $key = if ($Kind -eq 'Pull') { 'AdbPullTimeoutSec' } else { 'AdbTimeoutSec' }
+    $fallback = if ($Kind -eq 'Pull') { 300 } else { 30 }
+    if ($null -eq $Config -or $null -eq $Config.Settings) { return $fallback }
+    $settings = $Config.Settings
+    $present = $false
+    $raw = $null
+    if ($settings -is [System.Collections.IDictionary]) {
+        if ($settings.Contains($key)) { $present = $true; $raw = $settings[$key] }
+    } else {
+        $prop = $settings.PSObject.Properties[$key]
+        if ($null -ne $prop) { $present = $true; $raw = $prop.Value }
+    }
+    if (-not $present) { return $fallback }
+    $value = 0
+    if ([int]::TryParse("$raw", [ref]$value) -and $value -gt 0) { return $value }
+    return $fallback
+}
+
 function Resolve-DeviceSerial {
     <# 取设备序列号：配置显式指定 > 唯一在线设备 > 报错。 #>
     param(
@@ -43,7 +67,12 @@ function Resolve-DeviceSerial {
     if (-not [string]::IsNullOrWhiteSpace($Config.Settings.DeviceSerial)) { return $Config.Settings.DeviceSerial }
 
     # 走带超时的子进程执行：adb 卡住（设备掉线、daemon 异常）时不会把整条脚本拖死。
-    $devicesResult = Invoke-ProcessCapture -FilePath $AdbPath -ArgumentList @('devices') -TimeoutSec 15 -Label 'adb devices'
+    $timeoutSec = Get-AdbTimeoutSeconds -Config $Config
+    $devicesResult = Invoke-ProcessCapture -FilePath $AdbPath -ArgumentList @('devices') -TimeoutSec $timeoutSec -Label 'adb devices'
+    if ($devicesResult.ExitCode -ne 0) {
+        $detail = ($devicesResult.Lines -join ' | ').Trim()
+        throw ('adb devices 失败（退出码 ' + $devicesResult.ExitCode + '）' + $(if ($detail) { '：' + $detail } else { '' }))
+    }
     $raw = @($devicesResult.Lines | Select-Object -Skip 1 | Where-Object { -not [string]::IsNullOrWhiteSpace("$_") })
     $devices = @($raw | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] })
     if ($devices.Count -eq 1) { return $devices[0] }

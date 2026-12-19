@@ -55,7 +55,7 @@ $packageList = @(Expand-ListArg -Value $Package)
 $patternList = @(Expand-ListArg -Value $ProcessPattern)
 $settingList = @(Expand-ListArg -Value $SettingKey)
 
-$text = New-DeviceReport -AdbPath $adb -Serial $serial `
+$text = New-DeviceReport -AdbPath $adb -Serial $serial -TimeoutSec (Get-AdbTimeoutSeconds -Config $config) `
     -Packages $packageList -ProcessPatterns $patternList -SettingKeys $settingList `
     -WithAppOps:$WithAppOps -OutFile $Out
 Write-Host $text

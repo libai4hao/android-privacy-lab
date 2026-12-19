@@ -105,9 +105,10 @@ try {
     $deviceInfo = $null
     if (-not $NoDevice) {
         try {
+            $adbTimeout = Get-AdbTimeoutSeconds -Config $config
             $adbPath = Resolve-AdbPath -Config $config
             $serial = Resolve-DeviceSerial -Config $config -AdbPath $adbPath
-            $deviceInfo = Get-DeviceFingerprint -AdbPath $adbPath -Serial $serial -Config $config
+            $deviceInfo = Get-DeviceFingerprint -AdbPath $adbPath -Serial $serial -Config $config -TimeoutSec $adbTimeout
         } catch {
             Write-LabNote ('设备信息未采集（' + $_.Exception.Message.Split("`n")[0].Trim() + '）')
         }
@@ -170,28 +171,34 @@ try {
             $text = $canonicalLine + "`r`n" + (ConvertTo-IndexLine -Headers $indexHeaders -Row $indexRow) + "`r`n"
             [System.IO.File]::WriteAllText($indexPath, $text, $utf8Bom)
             Write-LabNote ('已写入索引 ' + $indexPath)
-        } elseif ($oldHeaderLine -eq $canonicalLine) {
-            $line = ConvertTo-IndexLine -Headers $indexHeaders -Row $indexRow
-            [System.IO.File]::AppendAllText($indexPath, ($line + "`r`n"), $utf8Bom)
-            Write-LabNote ('已追加索引行 ' + $indexPath)
         } else {
+            # 目标表头 = 最新列 + 旧文件里多出来的未知列（保留旧数据，不丢列）。
             $oldHeaders = @($oldHeaderLine -split ',' | ForEach-Object { $_.Trim().Trim('"') })
             $targetHeaders = @($indexHeaders)
             foreach ($h in $oldHeaders) {
                 if ($h -and ($targetHeaders -notcontains $h)) { $targetHeaders += $h }
             }
-            $oldRows = @(Import-Csv -LiteralPath $indexPath -Encoding UTF8)
-            $sb = New-Object System.Text.StringBuilder
-            [void]$sb.Append($targetHeaders -join ',')
-            [void]$sb.Append("`r`n")
-            foreach ($oldRow in $oldRows) {
-                [void]$sb.Append((ConvertTo-IndexLine -Headers $targetHeaders -Row $oldRow))
+            $targetHeaderLine = ($targetHeaders -join ',')
+            if ($oldHeaderLine -eq $targetHeaderLine) {
+                $line = ConvertTo-IndexLine -Headers $targetHeaders -Row $indexRow
+                $existing = [System.IO.File]::ReadAllText($indexPath)
+                $prefix = if ($existing.Length -gt 0 -and -not $existing.EndsWith("`n")) { "`r`n" } else { '' }
+                [System.IO.File]::AppendAllText($indexPath, ($prefix + $line + "`r`n"), $utf8Bom)
+                Write-LabNote ('已追加索引行 ' + $indexPath)
+            } else {
+                $oldRows = @(Import-Csv -LiteralPath $indexPath -Encoding UTF8)
+                $sb = New-Object System.Text.StringBuilder
+                [void]$sb.Append($targetHeaderLine)
                 [void]$sb.Append("`r`n")
+                foreach ($oldRow in $oldRows) {
+                    [void]$sb.Append((ConvertTo-IndexLine -Headers $targetHeaders -Row $oldRow))
+                    [void]$sb.Append("`r`n")
+                }
+                [void]$sb.Append((ConvertTo-IndexLine -Headers $targetHeaders -Row $indexRow))
+                [void]$sb.Append("`r`n")
+                [System.IO.File]::WriteAllText($indexPath, $sb.ToString(), $utf8Bom)
+                Write-LabNote ('索引表头已从旧版升级为 ' + ($targetHeaders.Count) + ' 列并迁移 ' + $oldRows.Count + ' 条旧行：' + $indexPath)
             }
-            [void]$sb.Append((ConvertTo-IndexLine -Headers $targetHeaders -Row $indexRow))
-            [void]$sb.Append("`r`n")
-            [System.IO.File]::WriteAllText($indexPath, $sb.ToString(), $utf8Bom)
-            Write-LabNote ('索引表头已从旧版升级为 ' + ($targetHeaders.Count) + ' 列并迁移 ' + $oldRows.Count + ' 条旧行：' + $indexPath)
         }
     } catch {
         Write-Warning ('索引写入失败（不影响报告）：' + $_.Exception.Message)

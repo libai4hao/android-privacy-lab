@@ -118,4 +118,16 @@ Test-Assert -Name 'AppOps：adb 报错 → failed' -Actual $snapErr.Status -Expe
 $devReport = New-DeviceReport -AdbPath 'stub' -Serial 'x' -Packages @('com.pkg.none', 'com.pkg.err') -WithAppOps
 Test-Assert -Name '设备报告：无显式设置文案' -Actual ($devReport -like '*| ``com.pkg.none`` | _无显式设置_ |*') -Expected $true
 Test-Assert -Name '设备报告：读取失败文案' -Actual ($devReport -like '*| ``com.pkg.err`` | _读取失败_ |*') -Expected $true
+Test-Assert -Name '设备报告：AppOps 失败带原始错误' -Actual ($devReport -like '*AppOps 读取失败*appops get com.pkg.err*') -Expected $true
 ${function:Invoke-Adb} = $savedInvokeAdb4
+
+# 超时参数要从设备函数透传到 Invoke-Adb（配置里的 AdbTimeoutSec 才会真正生效）。
+$savedInvokeAdb5 = ${function:Invoke-Adb}
+${function:Invoke-Adb} = {
+    param($AdbPath, $Serial, $Arguments, $TimeoutSec)
+    if (-not $AdbPath -or -not $Serial -or -not $Arguments) { throw '调用形状不完整' }
+    if ($TimeoutSec -ne 7) { throw ('未透传超时：' + $TimeoutSec) }
+    return @('20')
+}
+Test-Assert -Name '设备函数透传超时参数' -Actual (Get-StandbyBucket -Package 'com.pkg.x' -AdbPath 'stub' -Serial 'x' -TimeoutSec 7).Name -Expected '常用 WORKING_SET'
+${function:Invoke-Adb} = $savedInvokeAdb5

@@ -30,7 +30,8 @@ function Get-DeviceFingerprint {
         [Parameter(Mandatory = $true)][string]$AdbPath,
         [Parameter(Mandatory = $true)][string]$Serial,
         # 不传时按仓库配置读 AppPackageNames；测试可以直接传一个带 Settings 的假配置。
-        $Config
+        $Config,
+        [int]$TimeoutSec = 30
     )
     if (-not $Config) { $Config = Get-LabConfig }
 
@@ -40,7 +41,7 @@ function Get-DeviceFingerprint {
         # Trim 后按"是合法的属性值才算数"过滤——错误消息一律丢弃。
         # 注意数组字面量：@('shell', 'getprop ' + $Name) 会被 PowerShell 拆成 3 个元素
         #（join 后多一个空格），必须先把表达式算好：@('shell', ('getprop ' + $Name))。
-        $lines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('getprop ' + $Name)))
+        $lines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('getprop ' + $Name)) -TimeoutSec $TimeoutSec)
         $v = ("$($lines | Select-Object -First 1)").Trim()
         if ($v -match '^(adb|error|.*not found)' -or $v -match '\s{2,}') { return '' }
         return $v
@@ -60,7 +61,7 @@ function Get-DeviceFingerprint {
     foreach ($pkgName in @($Config.Settings.AppPackageNames)) {
         if ([string]::IsNullOrWhiteSpace("$pkgName")) { continue }
         try {
-            $pkgLines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('dumpsys package ' + (ConvertTo-RemoteArg $pkgName))))
+            $pkgLines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('dumpsys package ' + (ConvertTo-RemoteArg $pkgName))) -TimeoutSec $TimeoutSec)
             $verLine = @($pkgLines | Select-String -Pattern 'versionName=([^\s]+)' | Select-Object -First 1)
             if ($verLine) { $appVersion = $verLine.Matches[0].Groups[1].Value; break }
         } catch [System.Exception] {
@@ -84,10 +85,11 @@ function Get-PackageState {
     param(
         [Parameter(Mandatory = $true)][string]$Package,
         [Parameter(Mandatory = $true)][string]$AdbPath,
-        [Parameter(Mandatory = $true)][string]$Serial
+        [Parameter(Mandatory = $true)][string]$Serial,
+        [int]$TimeoutSec = 30
     )
 
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('dumpsys package ' + (ConvertTo-RemoteArg $Package)))
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('dumpsys package ' + (ConvertTo-RemoteArg $Package))) -TimeoutSec $TimeoutSec
     $userLine = $lines | Where-Object { $_ -match 'User 0:.*enabled=' } | Select-Object -First 1
     if (-not $userLine) {
         # 「包里没这个包」和「adb 自己出错」要说清是哪种，否则用户会去重装一个没问题的应用。
@@ -115,9 +117,10 @@ function Get-DisabledPackages {
     <# pm list packages -d，返回被停用的包名数组。 #>
     param(
         [Parameter(Mandatory = $true)][string]$AdbPath,
-        [Parameter(Mandatory = $true)][string]$Serial
+        [Parameter(Mandatory = $true)][string]$Serial,
+        [int]$TimeoutSec = 30
     )
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'pm list packages -d')
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'pm list packages -d') -TimeoutSec $TimeoutSec
     $packages = @($lines | Where-Object { $_ -match '^package:' } | ForEach-Object { $_.Substring(8).Trim() })
     if ($packages.Count -eq 0) {
         # 空列表有两种可能：真的没停用，或者 adb 报了错（"没有停用"是个会误导人的结论）。
@@ -132,9 +135,10 @@ function Test-ProcessAlive {
     param(
         [Parameter(Mandatory = $true)][string]$Pattern,
         [Parameter(Mandatory = $true)][string]$AdbPath,
-        [Parameter(Mandatory = $true)][string]$Serial
+        [Parameter(Mandatory = $true)][string]$Serial,
+        [int]$TimeoutSec = 30
     )
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'ps -A -o PID,NAME')
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'ps -A -o PID,NAME') -TimeoutSec $TimeoutSec
     $hits = @($lines | Where-Object { $_ -match [regex]::Escape($Pattern) })
     return @($hits | ForEach-Object {
         $parts = $_ -split '\s+', 2
@@ -147,9 +151,10 @@ function Get-StandbyBucket {
     param(
         [Parameter(Mandatory = $true)][string]$Package,
         [Parameter(Mandatory = $true)][string]$AdbPath,
-        [Parameter(Mandatory = $true)][string]$Serial
+        [Parameter(Mandatory = $true)][string]$Serial,
+        [int]$TimeoutSec = 30
     )
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('am get-standby-bucket ' + (ConvertTo-RemoteArg $Package)))
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('am get-standby-bucket ' + (ConvertTo-RemoteArg $Package))) -TimeoutSec $TimeoutSec
     $value = $null
     foreach ($line in $lines) {
         $trim = "$line".Trim()
@@ -169,9 +174,10 @@ function Test-DozeWhitelisted {
     param(
         [Parameter(Mandatory = $true)][string]$Package,
         [Parameter(Mandatory = $true)][string]$AdbPath,
-        [Parameter(Mandatory = $true)][string]$Serial
+        [Parameter(Mandatory = $true)][string]$Serial,
+        [int]$TimeoutSec = 30
     )
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'cmd deviceidle whitelist')
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', 'cmd deviceidle whitelist') -TimeoutSec $TimeoutSec
     # 输出形如 system,com.foo,1000 / user,com.foo.bar,10350：必须整段相等，否则 com.foo 会命中 com.foobar。
     $pattern = '(^|,)' + [regex]::Escape($Package) + '(,|$)'
     $hit = @($lines | Where-Object { "$_".Trim() -match $pattern })
@@ -234,9 +240,10 @@ function Get-AppOpsSnapshot {
     param(
         [Parameter(Mandatory = $true)][string]$Package,
         [Parameter(Mandatory = $true)][string]$AdbPath,
-        [Parameter(Mandatory = $true)][string]$Serial
+        [Parameter(Mandatory = $true)][string]$Serial,
+        [int]$TimeoutSec = 30
     )
-    $lines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('appops get ' + (ConvertTo-RemoteArg $Package))))
+    $lines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('appops get ' + (ConvertTo-RemoteArg $Package))) -TimeoutSec $TimeoutSec)
     $err = Test-AdbError -Lines $lines
     if ($err) {
         return [pscustomobject]@{ Ops = @{}; Status = 'failed'; Error = "$err" }
@@ -259,9 +266,10 @@ function Get-SettingValue {
         [Parameter(Mandatory = $true)][ValidateSet('system', 'secure', 'global')][string]$Namespace,
         [Parameter(Mandatory = $true)][string]$Key,
         [Parameter(Mandatory = $true)][string]$AdbPath,
-        [Parameter(Mandatory = $true)][string]$Serial
+        [Parameter(Mandatory = $true)][string]$Serial,
+        [int]$TimeoutSec = 30
     )
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('settings get ' + $Namespace + ' ' + (ConvertTo-RemoteArg $Key)))
+    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('settings get ' + $Namespace + ' ' + (ConvertTo-RemoteArg $Key))) -TimeoutSec $TimeoutSec
     $value = ($lines | Select-Object -First 1)
     if ("$value".Trim() -eq 'null' -or [string]::IsNullOrWhiteSpace("$value")) { return $null }
     return "$value".Trim()
@@ -281,7 +289,8 @@ function New-DeviceReport {
         [string[]]$ProcessPatterns = @(),
         [string[]]$SettingKeys = @('system:show_network_speed', 'global:wifi_scan_always_enabled'),
         [switch]$WithAppOps,
-        [string]$OutFile
+        [string]$OutFile,
+        [int]$TimeoutSec = 30
     )
 
     $sb = New-Object System.Text.StringBuilder
@@ -291,7 +300,7 @@ function New-DeviceReport {
     [void]$sb.AppendLine('- 时间：' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
     [void]$sb.AppendLine('')
 
-    $disabled = @(Get-DisabledPackages -AdbPath $AdbPath -Serial $Serial)
+    $disabled = @(Get-DisabledPackages -AdbPath $AdbPath -Serial $Serial -TimeoutSec $TimeoutSec)
     [void]$sb.AppendLine('## 已停用包（pm list packages -d）')
     [void]$sb.AppendLine('')
     if ($disabled.Count -eq 0) {
@@ -308,9 +317,9 @@ function New-DeviceReport {
         [void]$sb.AppendLine('| --- | --- | --- | --- | --- | --- |')
         $queryErrors = @()
         foreach ($pkg in $Packages) {
-            $state = Get-PackageState -Package $pkg -AdbPath $AdbPath -Serial $Serial
-            $bucket = Get-StandbyBucket -Package $pkg -AdbPath $AdbPath -Serial $Serial
-            $white = Test-DozeWhitelisted -Package $pkg -AdbPath $AdbPath -Serial $Serial
+            $state = Get-PackageState -Package $pkg -AdbPath $AdbPath -Serial $Serial -TimeoutSec $TimeoutSec
+            $bucket = Get-StandbyBucket -Package $pkg -AdbPath $AdbPath -Serial $Serial -TimeoutSec $TimeoutSec
+            $white = Test-DozeWhitelisted -Package $pkg -AdbPath $AdbPath -Serial $Serial -TimeoutSec $TimeoutSec
             $stoppedText = if ($null -eq $state.Stopped) { '-' } elseif ($state.Stopped) { '是' } else { '否' }
             if ("$($state.Error)") { $queryErrors += ('`' + $pkg + '`：' + $state.Error) }
             [void]$sb.AppendLine('| `' + $pkg + '` | ' + $(if ($state.Installed) { '是' } else { '否' }) + ' | ' + $state.Enabled + ' | ' + $stoppedText + ' | ' + $bucket.Name + ' | ' + $(if ($white) { '在白名单' } else { '否' }) + ' |')
@@ -331,10 +340,12 @@ function New-DeviceReport {
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine('| 包名 | op | 生效模式 | 最近使用 | 最近被拒 |')
         [void]$sb.AppendLine('| --- | --- | --- | --- | --- |')
+        $appOpsErrors = @()
         foreach ($pkg in $Packages) {
-            $snap = Get-AppOpsSnapshot -Package $pkg -AdbPath $AdbPath -Serial $Serial
+            $snap = Get-AppOpsSnapshot -Package $pkg -AdbPath $AdbPath -Serial $Serial -TimeoutSec $TimeoutSec
             if ($snap.Status -eq 'failed') {
                 [void]$sb.AppendLine('| `' + $pkg + '` | _读取失败_ | - | - | - |')
+                $appOpsErrors += ('`' + $pkg + '`：' + $snap.Error)
                 continue
             }
             if ($snap.Ops.Count -eq 0) {
@@ -348,6 +359,12 @@ function New-DeviceReport {
             }
         }
         [void]$sb.AppendLine('')
+        if ($appOpsErrors.Count -gt 0) {
+            [void]$sb.AppendLine('AppOps 读取失败（adb 这条命令没跑通）：')
+            [void]$sb.AppendLine('')
+            foreach ($err in $appOpsErrors) { [void]$sb.AppendLine('- ' + $err) }
+            [void]$sb.AppendLine('')
+        }
         [void]$sb.AppendLine('> 只列出被显式设置过的 op，没出现的走系统默认。`foreground` 是「仅前台允许」，比 `allow` 更严；时间戳形如 `+5d4h2m ago`，由系统给出。')
         [void]$sb.AppendLine('')
     }
@@ -356,7 +373,7 @@ function New-DeviceReport {
         [void]$sb.AppendLine('## 进程存活')
         [void]$sb.AppendLine('')
         foreach ($pattern in $ProcessPatterns) {
-            $alive = @(Test-ProcessAlive -Pattern $pattern -AdbPath $AdbPath -Serial $Serial)
+            $alive = @(Test-ProcessAlive -Pattern $pattern -AdbPath $AdbPath -Serial $Serial -TimeoutSec $TimeoutSec)
             if ($alive.Count -eq 0) {
                 [void]$sb.AppendLine('- `' + $pattern + '`：无进程')
             } else {
@@ -375,7 +392,7 @@ function New-DeviceReport {
         foreach ($item in $SettingKeys) {
             $parts = $item -split ':', 2
             if ($parts.Count -ne 2) { continue }
-            $value = Get-SettingValue -Namespace $parts[0] -Key $parts[1] -AdbPath $AdbPath -Serial $Serial
+            $value = Get-SettingValue -Namespace $parts[0] -Key $parts[1] -AdbPath $AdbPath -Serial $Serial -TimeoutSec $TimeoutSec
             if ($null -eq $value) { $value = '(未设置)' }
             [void]$sb.AppendLine('| `' + $parts[0] + ':' + $parts[1] + '` | ' + $value + ' |')
         }

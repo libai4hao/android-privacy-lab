@@ -36,7 +36,7 @@ function New-AdbStub {
         SuppressMessage：$Responses 由返回的脚本块经 GetNewClosure 闭包捕获，分析器看不到；
         $AdbPath/$Serial 桩本身用不上，但参数名要和 Invoke-Adb 的调用形状对齐。
     #>
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Responses 被内层脚本块闭包捕获；AdbPath/Serial 保持与 Invoke-Adb 调用形状一致')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Responses 被内层脚本块闭包捕获；AdbPath/Serial/TimeoutSec 保持与 Invoke-Adb 调用形状一致')]
     param([Parameter(Mandatory = $true)][hashtable]$Responses)
     return {
         param($AdbPath, $Serial, $Arguments, $TimeoutSec)
