@@ -11,7 +11,8 @@ Set-StrictMode -Version 2.0
 function Get-Median {
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][double[]]$Values)
     if ($Values.Count -eq 0) { return 0 }
-    $sorted = $Values | Sort-Object
+    # 必须包 @()：单元素时管道会把 Sort-Object 的结果拆成标量，StrictMode 下 .Count 直接抛错。
+    $sorted = @($Values | Sort-Object)
     $mid = [int][Math]::Floor($sorted.Count / 2)
     if ($sorted.Count % 2 -eq 1) { return [double]$sorted[$mid] }
     return ([double]$sorted[$mid - 1] + [double]$sorted[$mid]) / 2.0
@@ -56,14 +57,28 @@ function Format-Fixed {
 }
 
 function Format-Number {
+    <# 整数计数（N0）；与 Format-Fixed 同一套舍入/文化，跨 5.1 与 7 输出逐字节一致。 #>
     param($Value)
     if ($null -eq $Value) { return '0' }
-    return ('{0:N0}' -f [double]$Value)
+    return (Format-Fixed -Value ([double]$Value) -Digits 0)
 }
 
 function Format-Rate {
+    <# 一位小数（N1）；同样走 AwayFromZero + InvariantCulture（'{0:N1}' -f 在两版 .NET 上中点舍入不同）。 #>
     param($Value)
-    return ('{0:N1}' -f [double]$Value)
+    return (Format-Fixed -Value ([double]$Value) -Digits 1)
+}
+
+function Format-Plain {
+    <#
+        按 InvariantCulture 输出「不补零、不加千分位」的数字文本（40 → "40"，30.8 → "30.8"）。
+        报告里大量直接插值 "值 %" 的写法依赖当前区域设置（de-DE 会把小数点变逗号），
+        统一经这里转一遍，既保留原样式又去掉对区域设置的依赖。
+    #>
+    param($Value)
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [System.IFormattable]) { return $Value.ToString($null, [System.Globalization.CultureInfo]::InvariantCulture) }
+    return "$Value"
 }
 
 function Format-Bytes {

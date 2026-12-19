@@ -20,6 +20,10 @@ $winNight = Resolve-TimeWindow -Start '23:50' -End '00:10' -Export $nightExport
 Test-Assert -Name '跨零点窗口起点' -Actual $winNight.Start -Expected '2026-12-14T23:50:00'
 Test-Assert -Name '跨零点窗口终点' -Actual $winNight.End -Expected '2026-12-15T00:10:00'
 
+# 结束回退用给结束时间加天（而不是给 Anchor 加天）：完整日期时间的 End 写错日期、严格早于 Start 时也能落到次日。
+$winExplicitNight = Resolve-TimeWindow -Start '2026-12-14 23:50' -End '2026-12-14 00:10' -Export $nightExport
+Test-Assert -Name '完整时间跨零点终点补次日' -Actual $winExplicitNight.End -Expected '2026-12-15T00:10:00'
+
 # 导出包跨到次日、窗口写在凌晨：先按开始日补，落空后自动挪到次日。
 $lateExport = [pscustomobject]@{ FirstTime = '2026-12-14T21:00:00+08:00'; LastTime = '2026-12-15T03:00:00+08:00' }
 $winLate = Resolve-TimeWindow -Start '01:00' -End '02:00' -Export $lateExport

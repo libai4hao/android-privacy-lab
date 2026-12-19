@@ -28,6 +28,17 @@ Test-Assert -Name '多天包：成对来源数' -Actual $multiPairs.Count -Expec
 Test-Assert -Name '多天包：成对一致率' -Actual $multiPairs[0].MatchPct -Expected 100
 Test-Assert -Name '多天包：成对比对行数' -Actual $multiPairs[0].Rows -Expected 6
 Test-Assert -Name '多天包：成对方法名' -Actual $multiPairs[0].Method -Expected 'IActivityManager|getRunningAppProcesses'
+# A/B 命名按进程名排序固定：Hashtable 枚举顺序随进程随机化，不排序时两列会跨次运行互换。
+Test-Assert -Name '多天包：成对 A/B 按名称固定' -Actual ($multiPairs[0].ProcessA + '|' + $multiPairs[0].ProcessB) -Expected 'com.demo.dual:a|com.demo.dual:b'
+# 中断原因并列时按原因名升序补次序：launch(2) → alarm(1) → doze(1) → screen_off(1)。
+Test-Assert -Name '多天包：中断原因并列按名称排序' -Actual (
+    ($multiReport.IndexOf('| launch |') -ge 0) -and
+    ($multiReport.IndexOf('| launch |') -lt $multiReport.IndexOf('| alarm |')) -and
+    ($multiReport.IndexOf('| alarm |') -lt $multiReport.IndexOf('| doze |')) -and
+    ($multiReport.IndexOf('| doze |') -lt $multiReport.IndexOf('| screen_off |'))
+) -Expected $true
+$multiReportAgain = New-AnalysisReport -Export $multi -Config $config -Advise
+Test-Assert -Name '多天包：同数据两次渲染逐字节一致' -Actual ($multiReport -ceq $multiReportAgain) -Expected $true
 Test-Assert -Name '多天包：默认阈值不列成对' -Actual ($multiReport -like '*成对取样（*') -Expected $false
 $multiReportPairs = New-AnalysisReport -Export $multi -Config $config -PairMinRows 5
 Test-Assert -Name '多天包：放宽阈值后报告列成对' -Actual ($multiReportPairs -like '*成对取样（*') -Expected $true

@@ -27,6 +27,9 @@
 .PARAMETER Advise
     追加「可动作性」小节：只对 categories.psd1 里写了 Action 的已知进程给动作，不推断未知进程。
 
+.PARAMETER NoDevice
+    跳过 adb 设备指纹采集（离线/自动化场景用）：不去解析 adb、不碰设备，报告抬头设备一栏标「未采集」。
+
 .PARAMETER PairMinRows
     成对取样判定的最少行数，缺省读配置（settings.psd1 的 PairMinRows，当前 20）。报告脚注会写当前值。
 
@@ -50,7 +53,8 @@ param(
     [string]$RateBasis = 'span',
     [int]$PairMinRows = 0,
     [double]$PairMinRatio = 0,
-    [switch]$Advise
+    [switch]$Advise,
+    [switch]$NoDevice
 )
 
 Set-StrictMode -Version 2.0
@@ -71,87 +75,96 @@ $basis = $basisParts[0]
 if (@('span', 'covered') -notcontains $basis) { throw ("-RateBasis 只支持 span / covered，收到：$RateBasis") }
 
 $data = Read-ExportPackage -Path $Export -Config $config
-$fullRange = if ($data.FirstTime) { "$($data.FirstTime) → $($data.LastTime)" } else { '（包里一条记录也没有）' }
-if ($Start -or $End) {
-    $data = Select-ExportWindow -Export $data -Start $Start -End $End
-    Write-LabNote ('已裁剪到窗口：' + (Format-WindowSpan -Start $data.WindowStart -End $data.WindowEnd) + '（窗口内数据 ' + $data.FirstTime + ' → ' + $data.LastTime + '）')
-}
-
-# 裁完为空就直接失败：出一份只有表头的空报告，会被当成"这段时间很干净"。
-if ($data.Calls.Count -eq 0 -and $data.Accesses.Count -eq 0 -and $data.Connections.Count -eq 0) {
-    throw ("窗口内没有任何记录。导出包实际范围：" + $fullRange + '。检查 -Start/-End 是否落在该范围内；只写时分时按导出包开始那天的日期补全（跨天请写完整日期）。')
-}
-
-if (-not $Out) {
-    $work = Get-WorkDirectory -Config $config
-    $Out = Join-Path $work ('分析报告-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.md')
-}
-
-$extra = @(Expand-ListArg -Value $ExtraBreakdown)
-$allowedBy = @('interface', 'thread', 'state')
-foreach ($by in $extra) {
-    if ($allowedBy -notcontains $by) { throw ("-ExtraBreakdown 只支持 " + ($allowedBy -join ' / ') + "，收到：$by") }
-}
-
-# 设备指纹：有设备在线就采（机型 / Android / ROM / 明迹版本），写进报告抬头。
-# 采不到不拦分析——设备信息是加分项，离线分析本来就无设备可问。
-$deviceInfo = $null
 try {
-    $adbPath = Resolve-AdbPath -Config $config
-    $serial = Resolve-DeviceSerial -Config $config -AdbPath $adbPath
-    $deviceInfo = Get-DeviceFingerprint -AdbPath $adbPath -Serial $serial -Config $config
-} catch {
-    Write-LabNote ('设备信息未采集（' + $_.Exception.Message.Split("`n")[0].Trim() + '）')
-}
-
-$report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra -RateBasis $basis -PairMinRows $PairMinRows -PairMinRatio $PairMinRatio -Advise:$Advise -DeviceFingerprint $deviceInfo
-Write-Host $report
-
-# 追加一行到 out/index.csv：跨包对比时不用翻历史报告。
-# 失败只告警不拦——索引是加分项，报告已经生成成功了。
-try {
-    $indexPath = Join-Path (Split-Path -Parent $Out) 'index.csv'
-    $topPoll = $null
-    $pollingIndex = @(Get-PollingCandidates -Export $data -Config $config -Basis $basis)
-    if ($pollingIndex.Count -gt 0) { $topPoll = $pollingIndex[0] }
-    $totalCallsIndex = 0
-    foreach ($row in $data.Calls) { $totalCallsIndex += [int]$row.count }
-    $indexRow = [pscustomobject]@{
-        时间       = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-        导出包     = Split-Path -Leaf $data.Directory
-        起始       = "$($data.FirstTime)"
-        结束       = "$($data.LastTime)"
-        调用次数   = $totalCallsIndex
-        Top轮询者  = if ($topPoll) { $topPoll.Process + ' ' + $topPoll.Interface + '.' + $topPoll.Method } else { '' }
-        次每分     = if ($topPoll) { $topPoll.PerMinute } else { '' }
-        频率口径   = $basis
-        设备       = if ($deviceInfo -and "$($deviceInfo.Device)") { $deviceInfo.Device } else { '未采集' }
-        明迹版本   = if ($deviceInfo) { "$($deviceInfo.AppVersion)" } else { '' }
+    $fullRange = if ($data.FirstTime) { "$($data.FirstTime) → $($data.LastTime)" } else { '（包里一条记录也没有）' }
+    if ($Start -or $End) {
+        $data = Select-ExportWindow -Export $data -Start $Start -End $End
+        Write-LabNote ('已裁剪到窗口：' + (Format-WindowSpan -Start $data.WindowStart -End $data.WindowEnd) + '（窗口内数据 ' + $data.FirstTime + ' → ' + $data.LastTime + '）')
     }
-    $utf8Bom = New-Object System.Text.UTF8Encoding($true)
-    $exists = Test-Path -LiteralPath $indexPath
-    if (-not $exists) {
-        [System.IO.File]::WriteAllText($indexPath, (($indexRow.PSObject.Properties.Name -join ',') + "`r`n"), $utf8Bom)
-    }
-    $line = ($indexRow.PSObject.Properties | ForEach-Object {
-        $v = "$($_.Value)"
-        if ($v -match '[",\r\n]') { $v = '"' + ($v -replace '"', '""') + '"' }
-        $v
-    }) -join ','
-    [System.IO.File]::AppendAllText($indexPath, ($line + "`r`n"), $utf8Bom)
-    Write-LabNote ('已追加索引行 ' + $indexPath)
-} catch {
-    Write-Warning ('索引写入失败（不影响报告）：' + $_.Exception.Message)
-}
 
-if (-not $config.Settings.KeepWorkDir -and $data.Extracted) {
-    # 只清自己（传 zip 时）解出来的临时目录。传目录说明是 Invoke-Export 准备好的工作区，
-    # 删了会让「下一步跑 AbTest」直接找不到数据。
-    $work = Get-WorkDirectory -Config $config
-    if ($data.Directory.StartsWith($work, [System.StringComparison]::OrdinalIgnoreCase) -and $data.Directory -ne $work) {
-        Remove-Item -LiteralPath $data.Directory -Recurse -Force -ErrorAction SilentlyContinue
-        Write-LabNote ("已清理临时解压目录 " + $data.Directory)
+    # 裁完为空就直接失败：出一份只有表头的空报告，会被当成"这段时间很干净"。
+    if ($data.Calls.Count -eq 0 -and $data.Accesses.Count -eq 0 -and $data.Connections.Count -eq 0) {
+        throw ("窗口内没有任何记录。导出包实际范围：" + $fullRange + '。检查 -Start/-End 是否落在该范围内；只写时分时按导出包开始那天的日期补全（跨天请写完整日期）。')
     }
-} elseif (-not $config.Settings.KeepWorkDir) {
-    Write-LabNote ('保留 ' + $data.Directory + '（这是外部传入的目录，不自动清理）')
+
+    if (-not $Out) {
+        $work = Get-WorkDirectory -Config $config
+        $Out = Join-Path $work ('分析报告-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.md')
+    }
+
+    $extra = @(Expand-ListArg -Value $ExtraBreakdown)
+    $allowedBy = @('interface', 'thread', 'state')
+    foreach ($by in $extra) {
+        if ($allowedBy -notcontains $by) { throw ("-ExtraBreakdown 只支持 " + ($allowedBy -join ' / ') + "，收到：$by") }
+    }
+
+    # 设备指纹：有设备在线就采（机型 / Android / ROM / 明迹版本），写进报告抬头。
+    # 采不到不拦分析——设备信息是加分项，离线分析本来就无设备可问。
+    # 注意：有 adb 时这一步会真去调 adb（首次调用会起 adb daemon），离线的自动化测试应传 -NoDevice。
+    $deviceInfo = $null
+    if (-not $NoDevice) {
+        try {
+            $adbPath = Resolve-AdbPath -Config $config
+            $serial = Resolve-DeviceSerial -Config $config -AdbPath $adbPath
+            $deviceInfo = Get-DeviceFingerprint -AdbPath $adbPath -Serial $serial -Config $config
+        } catch {
+            Write-LabNote ('设备信息未采集（' + $_.Exception.Message.Split("`n")[0].Trim() + '）')
+        }
+    }
+
+    $report = New-AnalysisReport -Export $data -Config $config -OutFile $Out -TopN $TopN -ExtraBy $extra -RateBasis $basis -PairMinRows $PairMinRows -PairMinRatio $PairMinRatio -Advise:$Advise -DeviceFingerprint $deviceInfo
+    Write-Host $report
+
+    # 追加一行到 out/index.csv：跨包对比时不用翻历史报告。
+    # 失败只告警不拦——索引是加分项，报告已经生成成功了。
+    try {
+        $indexPath = Join-Path (Split-Path -Parent $Out) 'index.csv'
+        $topPoll = $null
+        $pollingIndex = @(Get-PollingCandidates -Export $data -Config $config -Basis $basis)
+        if ($pollingIndex.Count -gt 0) { $topPoll = $pollingIndex[0] }
+        $totalCallsIndex = 0
+        foreach ($row in $data.Calls) { $totalCallsIndex += [int]$row.count }
+        $indexRow = [pscustomobject]@{
+            时间       = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+            导出包     = Split-Path -Leaf $data.Directory
+            起始       = "$($data.FirstTime)"
+            结束       = "$($data.LastTime)"
+            调用次数   = $totalCallsIndex
+            Top轮询者  = if ($topPoll) { $topPoll.Process + ' ' + $topPoll.Interface + '.' + $topPoll.Method } else { '' }
+            次每分     = if ($topPoll) { $topPoll.PerMinute } else { '' }
+            频率口径   = $basis
+            设备       = if ($deviceInfo -and "$($deviceInfo.Device)") { $deviceInfo.Device } else { '未采集' }
+            明迹版本   = if ($deviceInfo) { "$($deviceInfo.AppVersion)" } else { '' }
+        }
+        $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+        $exists = Test-Path -LiteralPath $indexPath
+        if (-not $exists) {
+            [System.IO.File]::WriteAllText($indexPath, (($indexRow.PSObject.Properties.Name -join ',') + "`r`n"), $utf8Bom)
+        }
+        $line = ($indexRow.PSObject.Properties | ForEach-Object {
+            $v = Format-Plain $_.Value
+            if ($v -match '[",\r\n]') { $v = '"' + ($v -replace '"', '""') + '"' }
+            $v
+        }) -join ','
+        [System.IO.File]::AppendAllText($indexPath, ($line + "`r`n"), $utf8Bom)
+        Write-LabNote ('已追加索引行 ' + $indexPath)
+    } catch {
+        Write-Warning ('索引写入失败（不影响报告）：' + $_.Exception.Message)
+    }
+} finally {
+    # 清理放在 finally：窗口校验失败等中途抛错时，自己（传 zip 时）解出的临时目录也要收掉。
+    # 只清工作目录下自己解出来的目录；传目录说明是 Invoke-Export 准备好的工作区，删了会让下一步跑 AbTest 找不到数据。
+    if ($data -and $data.Extracted) {
+        if (-not $config.Settings.KeepWorkDir) {
+            $work = Get-WorkDirectory -Config $config
+            if ($data.Directory.StartsWith($work, [System.StringComparison]::OrdinalIgnoreCase) -and $data.Directory -ne $work) {
+                Remove-Item -LiteralPath $data.Directory -Recurse -Force -ErrorAction SilentlyContinue
+                Write-LabNote ("已清理临时解压目录 " + $data.Directory)
+            }
+        } else {
+            Write-LabNote ('保留 ' + $data.Directory + '（KeepWorkDir=true，不自动清理）')
+        }
+    } elseif ($data -and -not $config.Settings.KeepWorkDir) {
+        Write-LabNote ('保留 ' + $data.Directory + '（这是外部传入的目录，不自动清理）')
+    }
 }

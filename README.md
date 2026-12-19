@@ -60,7 +60,7 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 
 固定小节：调用量 Top 进程、按 op 类别的权限访问（含"被拒"拆分）、进程 × 权限访问（按 uid 对齐，带 `proxied=1` 代理标签）、家族维度、稳态轮询榜（频率 + 间隔中位数 + 后台占比）、成对取样、网络连接（按字节：上行/下行/后台上行/socket）、域名查询、进程拉起、监测启停（中断原因列前 5）、重点关注接口、已知行为特征。数据不支持的小节不输出，编号跟着实际输出走。
 
-三个开关改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度；`-RateBasis covered` 改用监测覆盖分钟当频率分母；`-Advise` 追加「可动作性」（只覆盖 `categories.psd1` 的 `KnownPollers`，不推断未知进程）。「已知行为特征」与「可动作性」都按包名基名**全量**合计，不受 `-TopN` 影响。报告抬头写明跨度、`sessions.csv` 覆盖分钟、设备与明迹版本（有 adb 自动采集，离线标「未采集」）。
+三个开关改变输出：`-ExtraBreakdown interface,thread,state` 追加调用层维度；`-RateBasis covered` 改用监测覆盖分钟当频率分母；`-Advise` 追加「可动作性」（只覆盖 `categories.psd1` 的 `KnownPollers`，不推断未知进程）。「已知行为特征」与「可动作性」都按包名基名**全量**合计，不受 `-TopN` 影响。报告抬头写明跨度、`sessions.csv` 覆盖分钟、设备与明迹版本（有 adb 自动采集，离线标「未采集」；`-NoDevice` 可跳过探测，自动化/离线测试用）。
 
 两条判读规矩写在报告里，也写在 [方法论](docs/方法论.md)：
 

@@ -41,11 +41,14 @@ function Get-ObservationRange {
         if ($row.PSObject.Properties.Name -contains 'interruptions' -and "$($row.interruptions)" -ne '') { $rowInter = [int]$row.interruptions }
 
         if ($winStart -or $winEnd) {
-            # 有窗口就按重叠比例折算。会话的 end 为空表示还在进行中，用最后一条记录的时间兜底。
+            # 有窗口就按重叠比例折算。会话的 end 为空表示还在进行中，用最后一条记录的时间兜底；
+            # 老导出包没有 end 列时同样走这条兜底（可选列，不做表头强制校验）。
+            $hasStart = ($row.PSObject.Properties.Name -contains 'start')
+            $hasEnd = ($row.PSObject.Properties.Name -contains 'end')
             $sStart = $null
             $sEnd = $null
-            if ("$($row.start)") { $sStart = ConvertTo-LabDateTime "$($row.start)" }
-            if ("$($row.end)") { $sEnd = ConvertTo-LabDateTime "$($row.end)" }
+            if ($hasStart -and "$($row.start)") { $sStart = ConvertTo-LabDateTime "$($row.start)" }
+            if ($hasEnd -and "$($row.end)") { $sEnd = ConvertTo-LabDateTime "$($row.end)" }
             if (-not $sStart) { if ($winStart) { $sStart = $winStart } elseif ($first) { $sStart = ConvertTo-LabDateTime $first } }
             if (-not $sEnd) { if ($winEnd) { $sEnd = $winEnd } elseif ($last) { $sEnd = ConvertTo-LabDateTime $last } }
             if ($sStart -and $sEnd) {
@@ -139,7 +142,10 @@ function Get-ProcessStartBreakdown {
         }
         $b = $buckets[$proc]
         $b.Starts += 1
-        $reason = ("$($row.reason)" -split ',')[0].Trim()
+        # reason 是可选列（schema 只强制 time/process）：缺列时按空原因计，别在 StrictMode 下抛 PropertyNotFound。
+        $reasonText = ''
+        if ($row.PSObject.Properties.Name -contains 'reason') { $reasonText = "$($row.reason)" }
+        $reason = ($reasonText -split ',')[0].Trim()
         if (-not $b.Reasons.ContainsKey($reason)) { $b.Reasons[$reason] = 0 }
         $b.Reasons[$reason] = $b.Reasons[$reason] + 1
     }
@@ -226,6 +232,10 @@ function Get-CallBreakdown {
 
     $rows = $Export.Calls
     if ($rows.Count -eq 0) { return @() }
+    # thread 不在表头强制列里（只有 -ExtraBreakdown thread 才用到）：缺列时明确报错，而不是静默产出一行空键。
+    if ($rows[0].PSObject.Properties.Name -notcontains $By) {
+        throw ("calls.csv 缺少列 $By，无法按 $By 维度统计（-ExtraBreakdown $By 需要该列）。")
+    }
 
     $total = 0
     foreach ($row in $rows) { $total += [int]$row.count }
@@ -359,8 +369,9 @@ function Get-PollingCandidates {
 
         # 只有一个样本时管道会把它拆成标量，.Count 在 StrictMode 下会直接报错，先包成数组。
         $sorted = @($times | Sort-Object)
-        $diffs = @()
-        for ($i = 1; $i -lt $sorted.Count; $i++) { $diffs += ($sorted[$i] - $sorted[$i - 1]).TotalSeconds }
+        # List[double] 而不是 $diffs +=：后者每次扩容都整数组拷贝，几万行的轮询来源会退化成二次方。
+        $diffs = New-Object 'System.Collections.Generic.List[double]'
+        for ($i = 1; $i -lt $sorted.Count; $i++) { $diffs.Add(($sorted[$i] - $sorted[$i - 1]).TotalSeconds) }
 
         $first = $group.Group[0]
         $bgSum = 0
@@ -376,7 +387,7 @@ function Get-PollingCandidates {
             Calls         = $sum
             Rows          = $group.Count
             PerMinute     = [Math]::Round($rate, 2)
-            MedianGapSec  = if ($diffs.Count -gt 0) { [Math]::Round((Get-Median -Values $diffs), 1) } else { 0 }
+            MedianGapSec  = if ($diffs.Count -gt 0) { [Math]::Round((Get-Median -Values $diffs.ToArray()), 1) } else { 0 }
             BackgroundPct = if ($sum -gt 0) { [Math]::Round(100.0 * $bgSum / $sum, 1) } else { 0 }
         }
     }
@@ -422,7 +433,8 @@ function Get-PairedSources {
             $sets["$($proc.Name)"] = $set
         }
 
-        $names = @($sets.Keys)
+        # Hashtable 枚举顺序随进程随机化，先按名称排序，A/B 两列才不会跨次运行互换。
+        $names = @($sets.Keys | Sort-Object)
         for ($i = 0; $i -lt $names.Count - 1; $i++) {
             for ($j = $i + 1; $j -lt $names.Count; $j++) {
                 $aName = $names[$i]
@@ -501,10 +513,13 @@ function Get-ProcessAccessBreakdown {
         if (-not $b.CatCounts.ContainsKey($cat)) { $b.CatCounts[$cat] = 0 }
         $b.CatCounts[$cat] = $b.CatCounts[$cat] + $count
 
-        # proxied=1 表示这次访问是系统替别的应用代打的：package 仍是责任方，attribution 才是标签来源。
-        if ("$($row.proxied)" -match '^(1|true)$') {
+        # proxied / attribution 是可选列（schema 只强制到 result）：老导出包没有这两列时按 0 处理。
+        $proxiedText = ''
+        if ($row.PSObject.Properties.Name -contains 'proxied') { $proxiedText = "$($row.proxied)" }
+        if ($proxiedText -match '^(1|true)$') {
             $b.Proxied += $count
-            $attr = "$($row.attribution)"
+            $attr = ''
+            if ($row.PSObject.Properties.Name -contains 'attribution') { $attr = "$($row.attribution)" }
             if (-not [string]::IsNullOrWhiteSpace($attr)) {
                 if (-not $b.AttributionCounts.ContainsKey($attr)) { $b.AttributionCounts[$attr] = 0 }
                 $b.AttributionCounts[$attr] = $b.AttributionCounts[$attr] + $count

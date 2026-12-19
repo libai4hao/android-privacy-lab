@@ -60,7 +60,7 @@ function Get-DeviceFingerprint {
     foreach ($pkgName in @($Config.Settings.AppPackageNames)) {
         if ([string]::IsNullOrWhiteSpace("$pkgName")) { continue }
         try {
-            $pkgLines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('dumpsys package ' + $pkgName)))
+            $pkgLines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('dumpsys package ' + (ConvertTo-RemoteArg $pkgName))))
             $verLine = @($pkgLines | Select-String -Pattern 'versionName=([^\s]+)' | Select-Object -First 1)
             if ($verLine) { $appVersion = $verLine.Matches[0].Groups[1].Value; break }
         } catch [System.Exception] {
@@ -224,7 +224,7 @@ function ConvertFrom-AppOpsText {
 }
 
 function Get-AppOpsSnapshot {
-    <# 解析 appops get <pkg>，返回 op → 模式 的字典。 #>
+    <# 解析 appops get <pkg>，返回有序字典（op → @{ Mode; LastUse; RejectTime }）。 #>
     param(
         [Parameter(Mandatory = $true)][string]$Package,
         [Parameter(Mandatory = $true)][string]$AdbPath,

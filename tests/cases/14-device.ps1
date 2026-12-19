@@ -59,7 +59,7 @@ $fpLegacy = Get-DeviceFingerprint -AdbPath 'stub' -Serial 'x'
 Test-Assert -Name '设备指纹：旧包名回退' -Actual $fpLegacy.AppVersion -Expected '0.15.6'
 ${function:Invoke-Adb} = $savedInvokeAdb
 
-# marketname 为空时靠 brand+model 兜底；两个包名都没装时版本留空。
+# 设备名由 brand + model 拼出（不查 marketname）；两个包名都没装时版本留空。
 ${function:Invoke-Adb} = New-AdbStub @{
     'getprop ro.product.brand'  = @('OnePlus')
     'getprop ro.product.model'  = @('PKG110')

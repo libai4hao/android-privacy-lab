@@ -79,11 +79,11 @@ function Write-ReportHeader {
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('数据来源：明迹（Mingji，原揪咪）导出包 `' + $Ctx.Export.Directory + '`')
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('- 时间范围：`' + $range.FirstTime + '` → `' + $range.LastTime + '`（共 ' + ('{0:N1}' -f $range.Minutes) + ' 分钟）')
+    [void]$sb.AppendLine('- 时间范围：`' + $range.FirstTime + '` → `' + $range.LastTime + '`（共 ' + (Format-Fixed -Value $range.Minutes -Digits 1) + ' 分钟）')
     if ($range.SessionCount -gt 0 -and $range.CoveredMinutes -gt 0) {
         $coverBasis = '默认按上面的记录跨度算频率，不是按覆盖分钟数'
         if ($RateBasis -eq 'covered') { $coverBasis = '频率按覆盖分钟算（-RateBasis covered），与按跨度的历史报告不可直接比' }
-        [void]$sb.AppendLine('- 监测覆盖：' + ('{0:N1}' -f $range.CoveredMinutes) + ' 分钟 / ' + $range.SessionCount + ' 个会话 / ' + $range.Interruptions + ' 次中断（sessions.csv）。' + $coverBasis + '。')
+        [void]$sb.AppendLine('- 监测覆盖：' + (Format-Fixed -Value $range.CoveredMinutes -Digits 1) + ' 分钟 / ' + $range.SessionCount + ' 个会话 / ' + $range.Interruptions + ' 次中断（sessions.csv）。' + $coverBasis + '。')
     }
     [void]$sb.AppendLine('- 记录规模：调用 ' + (Format-Number $Ctx.TotalCalls) + ' 次 / ' + (Format-Number $Ctx.Export.Calls.Count) + ' 行；权限访问 ' + (Format-Number $Ctx.TotalAccess) + ' 次 / ' + (Format-Number $Ctx.Export.Accesses.Count) + ' 行；网络连接 ' + (Format-Number $Ctx.TotalConn) + ' 个（sockets 求和） / ' + (Format-Number $Ctx.Export.Connections.Count) + ' 行')
     if ($DeviceFingerprint -and "$($DeviceFingerprint.Device)") {
@@ -98,20 +98,21 @@ function Write-ReportHeader {
 
 function Write-TopProcesses {
     param([Parameter(Mandatory = $true)]$Ctx)
-    $sb = $Ctx.Sb
-    $sec = Get-NextSectionNumber -Ctx $Ctx
-    [void]$sb.AppendLine("## $sec. 调用量 Top 进程")
-    [void]$sb.AppendLine('')
     $procRows = @()
     foreach ($item in (Get-CallBreakdown -Export $Ctx.Export -By process -Config $Ctx.Config -Top $Ctx.TopN)) {
         $procRows += [pscustomobject]@{
             进程   = $item.Label
             家族   = $item.Family
             调用   = (Format-Number $item.Calls)
-            占比   = "$($item.Share) %"
+            占比   = ((Format-Plain $item.Share) + ' %')
             行数   = $item.Rows
         }
     }
+    if ($procRows.Count -eq 0) { return }
+    $sb = $Ctx.Sb
+    $sec = Get-NextSectionNumber -Ctx $Ctx
+    [void]$sb.AppendLine("## $sec. 调用量 Top 进程")
+    [void]$sb.AppendLine('')
     $cols = [ordered]@{ '进程' = '进程'; '家族' = '家族'; '调用次数' = '调用'; '占比' = '占比'; '行数' = '行数' }
     [void]$sb.AppendLine((New-MarkdownTable -Rows $procRows -Columns $cols))
     [void]$sb.AppendLine('')
@@ -119,10 +120,6 @@ function Write-TopProcesses {
 
 function Write-AccessByCategory {
     param([Parameter(Mandatory = $true)]$Ctx)
-    $sb = $Ctx.Sb
-    $sec = Get-NextSectionNumber -Ctx $Ctx
-    [void]$sb.AppendLine("## $sec. 权限访问（按 op 类别）")
-    [void]$sb.AppendLine('')
     $accessRows = @()
     foreach ($item in (Get-AccessBreakdown -Export $Ctx.Export -Config $Ctx.Config -Top $Ctx.TopN)) {
         $accessRows += [pscustomobject]@{
@@ -134,6 +131,11 @@ function Write-AccessByCategory {
             行数    = $item.Rows
         }
     }
+    if ($accessRows.Count -eq 0) { return }
+    $sb = $Ctx.Sb
+    $sec = Get-NextSectionNumber -Ctx $Ctx
+    [void]$sb.AppendLine("## $sec. 权限访问（按 op 类别）")
+    [void]$sb.AppendLine('')
     $cols = [ordered]@{ '类别' = '类别'; '敏感' = '敏感'; '次数' = '次数'; '允许' = '允许'; '被拒/受限' = '被拒'; '行数' = '行数' }
     [void]$sb.AppendLine((New-MarkdownTable -Rows $accessRows -Columns $cols))
     [void]$sb.AppendLine('')
@@ -178,10 +180,6 @@ function Write-ProcessAccess {
 
 function Write-FamilyBreakdown {
     param([Parameter(Mandatory = $true)]$Ctx)
-    $sb = $Ctx.Sb
-    $sec = Get-NextSectionNumber -Ctx $Ctx
-    [void]$sb.AppendLine("## $sec. 家族维度")
-    [void]$sb.AppendLine('')
     $familyRows = @()
     foreach ($item in (Get-FamilyBreakdown -Export $Ctx.Export -Config $Ctx.Config)) {
         $familyRows += [pscustomobject]@{
@@ -190,6 +188,11 @@ function Write-FamilyBreakdown {
             访问   = (Format-Number $item.Accesses)
         }
     }
+    if ($familyRows.Count -eq 0) { return }
+    $sb = $Ctx.Sb
+    $sec = Get-NextSectionNumber -Ctx $Ctx
+    [void]$sb.AppendLine("## $sec. 家族维度")
+    [void]$sb.AppendLine('')
     $cols = [ordered]@{ '家族' = '家族'; '调用次数' = '调用'; '访问次数' = '访问' }
     [void]$sb.AppendLine((New-MarkdownTable -Rows $familyRows -Columns $cols))
     [void]$sb.AppendLine('')
@@ -209,17 +212,20 @@ function Write-Polling {
             接口   = ($item.Interface + '.' + $item.Method)
             频率   = "$(Format-Rate $item.PerMinute) 次/分"
             间隔   = "$(Format-Rate $item.MedianGapSec) s"
-            后台占比 = "$($item.BackgroundPct) %"
+            后台占比 = ((Format-Plain $item.BackgroundPct) + ' %')
         }
     }
     if ($pollRows.Count -eq 0) {
-        [void]$sb.AppendLine('_没有来源达到轮询阈值（' + $Ctx.Config.Settings.PollingMinRatePerMin + ' 次/分）。_')
+        [void]$sb.AppendLine('_没有来源达到轮询阈值（' + (Format-Plain $Ctx.Config.Settings.PollingMinRatePerMin) + ' 次/分）。_')
     } else {
         $cols = [ordered]@{ '进程' = '进程'; '接口方法' = '接口'; '频率' = '频率'; '间隔中位数' = '间隔'; '后台占比' = '后台占比' }
         [void]$sb.AppendLine((New-MarkdownTable -Rows $pollRows -Columns $cols))
     }
     [void]$sb.AppendLine('')
-    $basisText = if ($Ctx.RateBasis -eq 'covered') { '监测覆盖分钟（sessions.csv）' } else { '记录首尾跨度' }
+    # covered 口径在覆盖分钟为 0 / 无 sessions.csv 时会退回 span，脚注按实际生效的分母写，别写反。
+    $effectiveBasis = $Ctx.RateBasis
+    if ($effectiveBasis -eq 'covered' -and $Ctx.Range.CoveredMinutes -le 0) { $effectiveBasis = 'span' }
+    $basisText = if ($effectiveBasis -eq 'covered') { '监测覆盖分钟（sessions.csv）' } else { '记录首尾跨度' }
     [void]$sb.AppendLine('> 频率 = 调用次数 ÷ ' + $basisText + '；间隔中位数为相邻两行时间差的中位数。轮询榜只表示「有规律地重复」，不等于「有危害」。换口径会让历史报告不可比，比较时先确认两边的口径。')
     [void]$sb.AppendLine('')
 }
@@ -238,7 +244,7 @@ function Write-PairedSources {
             方法   = $item.Method
             进程A  = $item.ProcessA
             进程B  = $item.ProcessB
-            一致率 = "$($item.MatchPct) %"
+            一致率 = ((Format-Plain $item.MatchPct) + ' %')
             行数   = $item.Rows
         }
     }
@@ -263,7 +269,7 @@ function Write-ConnectionBytes {
             应用     = $item.Package
             上行     = (Format-Bytes $item.Sent)
             下行     = (Format-Bytes $item.Received)
-            后台上行 = ((Format-Bytes $item.BackgroundSent) + '（' + $item.BackgroundPct + ' %）')
+            后台上行 = ((Format-Bytes $item.BackgroundSent) + '（' + (Format-Plain $item.BackgroundPct) + ' %）')
             socket数 = (Format-Number $item.Sockets)
         }
     }
@@ -348,9 +354,13 @@ function Write-MonitorEvents {
     $cols = [ordered]@{ '事件' = '事件'; '次数' = '次数' }
     [void]$sb.AppendLine((New-MarkdownTable -Rows $stateTable -Columns $cols))
     [void]$sb.AppendLine('')
+    # 并列时按原因名排序：Hashtable 的枚举顺序受进程随机化的字符串哈希影响，不排就不能复现。
+    $topReasons = @($byReason.Keys | ForEach-Object { [pscustomobject]@{ Reason = $_; Count = $byReason[$_] } } |
+        Sort-Object -Property @{ Expression = 'Count'; Descending = $true }, @{ Expression = 'Reason'; Descending = $false } |
+        Select-Object -First 5)
     $reasonTable = @()
-    foreach ($k in ($byReason.Keys | Sort-Object { $byReason[$_] } -Descending | Select-Object -First 5)) {
-        $reasonTable += [pscustomobject]@{ 原因 = $k; 次数 = (Format-Number $byReason[$k]) }
+    foreach ($entry in $topReasons) {
+        $reasonTable += [pscustomobject]@{ 原因 = $entry.Reason; 次数 = (Format-Number $entry.Count) }
     }
     $cols = [ordered]@{ '原因' = '原因'; '次数' = '次数' }
     [void]$sb.AppendLine((New-MarkdownTable -Rows $reasonTable -Columns $cols))

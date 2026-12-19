@@ -178,17 +178,17 @@ function Format-AbReport {
     [void]$sb.AppendLine('# A/B 对照结果')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('- 口径：' + $layerName)
-    [void]$sb.AppendLine('- 窗口 A（' + $LabelA + '）：' + (Format-WindowSpan -Start $Result.Summary.WindowAStart -End $Result.Summary.WindowAEnd) + '，' + $Result.Summary.MinutesA + ' 分钟，合计 ' + (Format-Number $Result.Summary.TotalA) + ' 次，' + (Format-Rate $Result.Summary.RateA) + ' 次/分')
-    [void]$sb.AppendLine('- 窗口 B（' + $LabelB + '）：' + (Format-WindowSpan -Start $Result.Summary.WindowBStart -End $Result.Summary.WindowBEnd) + '，' + $Result.Summary.MinutesB + ' 分钟，合计 ' + (Format-Number $Result.Summary.TotalB) + ' 次，' + (Format-Rate $Result.Summary.RateB) + ' 次/分')
+    [void]$sb.AppendLine('- 窗口 A（' + $LabelA + '）：' + (Format-WindowSpan -Start $Result.Summary.WindowAStart -End $Result.Summary.WindowAEnd) + '，' + (Format-Plain $Result.Summary.MinutesA) + ' 分钟，合计 ' + (Format-Number $Result.Summary.TotalA) + ' 次，' + (Format-Rate $Result.Summary.RateA) + ' 次/分')
+    [void]$sb.AppendLine('- 窗口 B（' + $LabelB + '）：' + (Format-WindowSpan -Start $Result.Summary.WindowBStart -End $Result.Summary.WindowBEnd) + '，' + (Format-Plain $Result.Summary.MinutesB) + ' 分钟，合计 ' + (Format-Number $Result.Summary.TotalB) + ' 次，' + (Format-Rate $Result.Summary.RateB) + ' 次/分')
     $overall = if ($Result.Summary.RateA -gt 0) { [Math]::Round(100.0 * ($Result.Summary.RateB - $Result.Summary.RateA) / $Result.Summary.RateA, 1) } else { 0 }
-    [void]$sb.AppendLine('- 总体变化：' + $overall + ' %')
+    [void]$sb.AppendLine('- 总体变化：' + (Format-Plain $overall) + ' %')
     [void]$sb.AppendLine('')
     $colA = if ($Result.Layer -eq 'accesses') { '包名' } elseif ($Result.Layer -eq 'connections') { 'uid' } else { '进程' }
     $colB = if ($Result.Layer -eq 'accesses') { 'op' } elseif ($Result.Layer -eq 'connections') { '目标' } else { '接口方法' }
     [void]$sb.AppendLine('| ' + $colA + ' | ' + $colB + ' | A 次/分 | B 次/分 | 变化 | 变化率 |')
     [void]$sb.AppendLine('| --- | --- | --- | --- | --- | --- |')
     foreach ($row in $Result.Rows) {
-        $pct = if ($null -eq $row.ChangePct) { '新增' } else { "$($row.ChangePct) %" }
+        $pct = if ($null -eq $row.ChangePct) { '新增' } else { (Format-Plain $row.ChangePct) + ' %' }
         if ($Result.Layer -eq 'accesses') { $what = $row.Method }
         elseif ($Result.Layer -eq 'connections') { $what = $row.Interface + ' ' + $row.Method }
         else { $what = $row.Interface + '.' + $row.Method }

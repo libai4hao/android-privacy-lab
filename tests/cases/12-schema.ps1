@@ -45,3 +45,29 @@ $tamperSessMsg = ''
 try { Read-ExportPackage -Path (Join-Path $sessTamperDir 'pkg') -Config $config -ErrorAction Stop | Out-Null } catch { $tamperSessMsg = "$($_.Exception.Message)" }
 Test-Assert -Name '篡改 sessions 表头在导入处被拦' -Actual ($tamperSessMsg -like '*sessions.csv 缺少列 covered_minutes*') -Expected $true
 Remove-Item -LiteralPath $tamperRoot -Recurse -Force -ErrorAction SilentlyContinue
+
+# 可选列（schema 不强制）：老导出包缺 reason / proxied / attribution / end 时统计不能抛 StrictMode 的 PropertyNotFound。
+$startsNoReason = [pscustomobject]@{ ProcessStarts = @([pscustomobject]@{ time = '2026-12-14T10:00:00+08:00'; process = 'com.x' }) }
+$startRows = @(Get-ProcessStartBreakdown -Export $startsNoReason)
+Test-Assert -Name 'process_starts 缺 reason 列可统计' -Actual ($startRows.Count -eq 1 -and $startRows[0].Starts -eq 1 -and $startRows[0].TopReason -eq '') -Expected $true
+
+$accessNoProxied = [pscustomobject]@{
+    Calls    = @()
+    Accesses = @([pscustomobject]@{ time = '2026-12-14T10:00:00+08:00'; op = 'android:camera'; uid = '1'; package = 'com.x'; count = '2'; result = '0' })
+}
+$accessRowsNoProxied = @(Get-ProcessAccessBreakdown -Export $accessNoProxied -Config $config)
+Test-Assert -Name 'accesses 缺 proxied/attribution 列可统计' -Actual ($accessRowsNoProxied.Count -eq 1 -and $accessRowsNoProxied[0].Total -eq 2 -and $accessRowsNoProxied[0].Proxied -eq 0) -Expected $true
+
+$sessionsNoEnd = [pscustomobject]@{
+    FirstTime   = '2026-12-14T10:00:00+08:00'; LastTime = '2026-12-14T10:10:00+08:00'
+    WindowStart = '2026-12-14T10:00:00'; WindowEnd = '2026-12-14T10:02:00'
+    Sessions    = @([pscustomobject]@{ start = '2026-12-14T10:00:00+08:00'; covered_minutes = '6'; interruptions = '0' })
+}
+$rangeNoEnd = Get-ObservationRange -Export $sessionsNoEnd
+Test-Assert -Name 'sessions 缺 end 列可折算覆盖分钟' -Actual ($rangeNoEnd.SessionCount -eq 1 -and $rangeNoEnd.CoveredMinutes -eq 6) -Expected $true
+
+# calls 缺 thread（非强制列）时 -ExtraBreakdown thread 要明确报错，而不是静默产出一行空键。
+$noThread = [pscustomobject]@{ Calls = @([pscustomobject]@{ time = '2026-12-14T10:00:00+08:00'; uid = '1'; process = 'p'; interface = 'I'; method = 'm'; count = '1'; state = 'bg' }) }
+$threadErr = ''
+try { Get-CallBreakdown -Export $noThread -By thread -Config $config -ErrorAction Stop | Out-Null } catch { $threadErr = "$($_.Exception.Message)" }
+Test-Assert -Name 'calls 缺 thread 列时按 thread 统计明确报错' -Actual ($threadErr -like '*缺少列 thread*') -Expected $true

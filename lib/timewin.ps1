@@ -125,9 +125,15 @@ function Resolve-TimeWindow {
                 $endKey = (ConvertTo-LabDateTime "$End".Trim()).AddDays(1).ToString('yyyy-MM-ddTHH:mm:ss')
             } else {
                 $endKey = ConvertTo-TimeKey -Value $End -Anchor $anchor
-                if ($startKey -and ((ConvertTo-LabDateTime $endKey) -le (ConvertTo-LabDateTime $startKey))) {
-                    # 两端只写时分且结束早于开始 → 跨零点。
-                    $endKey = ConvertTo-TimeKey -Value $End -Anchor $anchor.AddDays(1)
+                if ($startKey) {
+                    # 只写时分且结束不晚于开始（含相等）→ 跨零点；写完整日期时间时只有结束严格早于开始才补次日。
+                    # 不能只靠给 Anchor 加一天：带日期的时间串里日期由值本身决定，Anchor 加天不会生效。
+                    $endIsClockOnly = ("$End".Trim() -match '^\d{1,2}:\d{2}(:\d{2})?$')
+                    $endDt = ConvertTo-LabDateTime $endKey
+                    $startDt = ConvertTo-LabDateTime $startKey
+                    if (($endIsClockOnly -and $endDt -le $startDt) -or ((-not $endIsClockOnly) -and $endDt -lt $startDt)) {
+                        $endKey = $endDt.AddDays(1).ToString('yyyy-MM-ddTHH:mm:ss')
+                    }
                 }
             }
         }

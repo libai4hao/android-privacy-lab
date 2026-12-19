@@ -55,9 +55,14 @@ $expanded = Expand-ExportPackage -Path $keepZip -Config $config
 $zipExport = Read-ExportPackage -Path $keepZip -Config $config
 Test-Assert -Name 'zip 导入标记 Extracted' -Actual $zipExport.Extracted -Expected $true
 $keepReport = Join-Path $keepDir 'report.md'
-& $analyzeScript -Export $expanded -Out $keepReport -ErrorAction Stop 6>$null | Out-Null
+& $analyzeScript -Export $expanded -Out $keepReport -NoDevice -ErrorAction Stop 6>$null | Out-Null
 Test-Assert -Name '分析外部目录后不删除' -Actual (Test-Path -LiteralPath $expanded) -Expected $true
 Test-Assert -Name '外部目录照样出报告' -Actual (Test-Path -LiteralPath $keepReport) -Expected $true
+
+# -NoDevice：不碰 adb，报告照样出，抬头设备标「未采集」。
+$noDevReport = Join-Path $keepDir 'report-nodevice.md'
+& $analyzeScript -Export $expanded -Out $noDevReport -NoDevice -ErrorAction Stop 6>$null | Out-Null
+Test-Assert -Name '-NoDevice 也能出报告' -Actual ((Test-Path -LiteralPath $noDevReport) -and ([System.IO.File]::ReadAllText($noDevReport) -like '*设备：未采集*')) -Expected $true
 Remove-Item -LiteralPath $expanded -Recurse -Force -ErrorAction SilentlyContinue
 if ($zipExport.Directory -ne $expanded) { Remove-Item -LiteralPath $zipExport.Directory -Recurse -Force -ErrorAction SilentlyContinue }
 Remove-Item -LiteralPath $keepDir -Recurse -Force -ErrorAction SilentlyContinue
