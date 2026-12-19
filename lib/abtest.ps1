@@ -192,7 +192,7 @@ function Format-AbReport {
         if ($Result.Layer -eq 'accesses') { $what = $row.Method }
         elseif ($Result.Layer -eq 'connections') { $what = $row.Interface + ' ' + $row.Method }
         else { $what = $row.Interface + '.' + $row.Method }
-        [void]$sb.AppendLine('| ' + $row.Process + ' | ' + $what + ' | ' + (Format-Rate $row.RateA) + ' | ' + (Format-Rate $row.RateB) + ' | ' + (Format-Rate $row.Delta) + ' | ' + $pct + ' |')
+        [void]$sb.AppendLine('| ' + (ConvertTo-MarkdownCell -Value $row.Process) + ' | ' + (ConvertTo-MarkdownCell -Value $what) + ' | ' + (Format-Rate $row.RateA) + ' | ' + (Format-Rate $row.RateB) + ' | ' + (Format-Rate $row.Delta) + ' | ' + $pct + ' |')
     }
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('> 变化率的分母是 A 窗口频率。绝对值很小的条目（< 1 次/分）容易受噪声影响，别单独拿它下结论。')

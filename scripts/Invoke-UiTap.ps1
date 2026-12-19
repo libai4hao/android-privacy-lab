@@ -83,21 +83,29 @@ $root = Split-Path -Parent $PSScriptRoot
 $config = Get-LabConfig
 $adb = Resolve-AdbPath -Config $config
 $serial = Resolve-DeviceSerial -Config $config -AdbPath $adb
+$adbTimeout = [int]$config.Settings.AdbTimeoutSec
 
 function Get-UiSnapshot {
-    <# dump 到手机临时文件再拉回来；返回 [xml] 与节点数组。 #>
-    param([string]$AdbPath, [string]$Serial)
+    <# dump 到手机临时文件再拉回来；返回 [xml]。失败时带上 adb 的真实输出，不把 pull 失败误报成 dump 失败。 #>
+    param([string]$AdbPath, [string]$Serial, [int]$TimeoutSec = 30)
 
     $remote = '/sdcard/lab-uitap.xml'
-    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('uiautomator dump ' + $remote)) | Out-Null
+    # 先删旧文件：上一次残留的 xml 会在本次 dump 失败时被拉回来，点错界面比报错更糟。
+    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('rm -f ' + $remote)) -TimeoutSec $TimeoutSec | Out-Null
+    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('uiautomator dump ' + $remote)) -TimeoutSec $TimeoutSec | Out-Null
     $local = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-uitap-' + [guid]::NewGuid().ToString('N') + '.xml')
-    & $AdbPath -s $Serial pull $remote $local | Out-Null
-    Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('rm -f ' + $remote)) | Out-Null
-
-    if (-not (Test-Path -LiteralPath $local)) { throw 'uiautomator dump 失败（界面可能是纯 SurfaceView 或处于动画中）' }
-    $xml = [xml](Get-Content -LiteralPath $local -Raw -Encoding UTF8)
-    Remove-Item -LiteralPath $local -Force -ErrorAction SilentlyContinue
-    return $xml
+    try {
+        $pull = Invoke-ProcessCapture -FilePath $AdbPath -ArgumentList @('-s', $Serial, 'pull', $remote, $local) -TimeoutSec $TimeoutSec -Label 'adb pull'
+        if ($pull.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $local)) {
+            $detail = ($pull.Lines -join ' | ').Trim()
+            throw ('uiautomator dump / pull 失败（界面可能是纯 SurfaceView 或处于动画中）' + $(if ($detail) { '：' + $detail } else { '' }))
+        }
+        return [xml](Get-Content -LiteralPath $local -Raw -Encoding UTF8)
+    } finally {
+        # 解析失败（[xml] 抛错）时也要把本地临时文件收掉。
+        if (Test-Path -LiteralPath $local) { Remove-Item -LiteralPath $local -Force -ErrorAction SilentlyContinue }
+        Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('rm -f ' + $remote)) -TimeoutSec $TimeoutSec | Out-Null
+    }
 }
 
 function Get-NodeCenter {
@@ -113,7 +121,7 @@ function Get-NodeCenter {
 # 只有列表/按文字点击需要控件树；坐标点击、按键、滑动不必 dump（SurfaceView 会 dump 失败）。
 $nodes = @()
 if ($PSCmdlet.ParameterSetName -eq 'List' -or $PSCmdlet.ParameterSetName -eq 'Text') {
-    $xml = Get-UiSnapshot -AdbPath $adb -Serial $serial
+    $xml = Get-UiSnapshot -AdbPath $adb -Serial $serial -TimeoutSec $adbTimeout
     $nodes = @($xml.SelectNodes('//node[@text!=""]'))
 }
 

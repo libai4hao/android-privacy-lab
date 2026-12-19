@@ -48,7 +48,7 @@ function New-ReportContext {
         TopN              = $TopN
         PairMinRows       = $PairMinRows
         PairMinRatio      = $PairMinRatio
-        ExtraBy           = @($ExtraBy)
+        ExtraBy           = @($ExtraBy | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
         RateBasis         = $RateBasis
         Advise            = [bool]$Advise
         DeviceFingerprint = $DeviceFingerprint

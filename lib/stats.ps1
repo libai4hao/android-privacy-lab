@@ -80,16 +80,41 @@ function Get-ObservationRange {
 }
 
 function Get-PackageByUid {
-    <# uid → 包名。accesses.csv 是唯一同时带 uid 和包名的表，取第一次出现的那个。 #>
+    <#
+        uid → { Package; Shared }。accesses.csv 是唯一同时带 uid 和包名的表，取第一次出现的那个；
+        同一个 uid 出现多个不同包名（sharedUserid，如系统应用共用 android.uid.system）时
+        Shared = $true，展示层会在包名后加「（uid 共用）」，避免把记录错算到第一个包头上。
+    #>
     param([Parameter(Mandatory = $true)]$Export)
 
-    $map = @{}
+    $first = @{}
+    $packages = @{}
     foreach ($row in @($Export.Accesses)) {
         $uid = "$($row.uid)"
         if ([string]::IsNullOrWhiteSpace($uid)) { continue }
-        if (-not $map.ContainsKey($uid) -and -not [string]::IsNullOrWhiteSpace("$($row.package)")) { $map[$uid] = "$($row.package)" }
+        $pkg = "$($row.package)"
+        if ([string]::IsNullOrWhiteSpace($pkg)) { continue }
+        if (-not $first.ContainsKey($uid)) { $first[$uid] = $pkg }
+        if (-not $packages.ContainsKey($uid)) { $packages[$uid] = @{} }
+        $packages[$uid][$pkg] = $true
+    }
+    $map = @{}
+    foreach ($uid in $first.Keys) {
+        $map[$uid] = [pscustomobject]@{
+            Package = $first[$uid]
+            Shared  = ($packages[$uid].Count -gt 1)
+        }
     }
     return $map
+}
+
+function Get-PackageLabelByUid {
+    <# 把 uid 翻成展示用包名；uid 不在映射里回退 "uid N"，多个包共用时加「（uid 共用）」后缀。 #>
+    param([hashtable]$PackageByUid, [string]$Uid)
+    if ($null -eq $PackageByUid -or -not $PackageByUid.ContainsKey($Uid)) { return "uid $Uid" }
+    $entry = $PackageByUid[$Uid]
+    if ($entry.Shared) { return $entry.Package + '（uid 共用）' }
+    return $entry.Package
 }
 
 function Get-DnsBreakdown {
@@ -112,7 +137,7 @@ function Get-DnsBreakdown {
         if (-not $buckets.ContainsKey($key)) {
             $buckets[$key] = [pscustomobject]@{
                 Domain  = $domain
-                Package = if ($pkgByUid.ContainsKey($uid)) { $pkgByUid[$uid] } else { "uid $uid" }
+                Package = Get-PackageLabelByUid -PackageByUid $pkgByUid -Uid $uid
                 Lookups = 0
                 Rows    = 0
             }
@@ -188,7 +213,7 @@ function Get-ConnectionByteBreakdown {
         if (-not $buckets.ContainsKey($uid)) {
             $buckets[$uid] = [pscustomobject]@{
                 Uid            = $uid
-                Package        = if ($pkgByUid.ContainsKey($uid)) { $pkgByUid[$uid] } else { "uid $uid" }
+                Package        = Get-PackageLabelByUid -PackageByUid $pkgByUid -Uid $uid
                 Sent           = [long]0
                 Received       = [long]0
                 BackgroundSent = [long]0

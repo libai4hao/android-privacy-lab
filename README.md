@@ -52,7 +52,7 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 
 窗口写法（`-Start` / `-End`，Analyze 与 AbTest 通用）：完整 ISO、`2026-12-14 21:45`、只写 `21:45` 都可以。只写时分按**导出包自己的日期**补全，不是"今天"；只写日期的 `-End` 含当天整天（右开边界落到次日 00:00）；两端都只写时分且结束早于开始按跨零点处理；裁完为空直接报错并回显导出包实际范围。`Invoke-Analyze` 只清理**自己**解压的临时目录，`Invoke-Export` 解出的目录保留给 A/B 用。
 
-每次分析成功会在报告同目录的 `index.csv` **追加一行**（时间、导出包、跨度、调用次数、Top 轮询者与频率、频率口径、设备、明迹版本）；文件带 UTF-8 BOM，Excel 直接打开不乱码。分析失败不写行，索引写入失败只告警不拦。
+每次分析成功会在报告同目录的 `index.csv` **追加一行**（时间、导出包、跨度、调用次数、Top 轮询者与频率、频率口径、设备、明迹版本）；文件带 UTF-8 BOM，Excel 直接打开不乱码。旧版本写出的 `index.csv` 列更少时，再次分析会按列名把旧行迁移到最新表头后整表重写并追加新行；未采集到设备/明迹版本时该列写「未采集」。分析失败不写行，索引写入失败只告警不拦。
 
 > 分享报告前先看一眼「域名查询」小节：域名列表约等于浏览与通信痕迹。`out/` 已 gitignore，但导出的报告文件本身不会脱敏。
 
@@ -84,6 +84,7 @@ Copy-Item .\config\local.psd1.example .\config\local.psd1
 
 - `config/settings.psd1` 是默认值，`config/local.psd1` 覆盖它，**本机路径只写在 local 里**，不进版本库。
 - `AdbPath` 留空时按 PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT` → `%LOCALAPPDATA%\Android\Sdk\platform-tools` → `C:\Android\platform-tools` 查找。
+- `AdbTimeoutSec`（默认 30）与 `AdbPullTimeoutSec`（默认 300）控制 adb 子进程超时：单条命令/`pull` 超时会终止进程并报错，不会挂死；设备掉线或 daemon 异常时尤其有用。
 - 新增厂商 / op 类别 / 已知行为只改 `categories.psd1`，不改代码；阈值（`PairMinRows` / `PairMinRatio` / `PollingMinRatePerMin` / `TopN`）在 `settings.psd1`。
 - 多值参数可用空格或逗号分隔（`-Package a,b,c`、`-ExtraBreakdown state,thread`），脚本统一摊平后再校验。
 

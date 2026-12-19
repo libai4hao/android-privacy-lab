@@ -92,7 +92,8 @@ try {
         $Out = Join-Path $work ('分析报告-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.md')
     }
 
-    $extra = @(Expand-ListArg -Value $ExtraBreakdown)
+    # 去重：命令行 "state,state" 或重复传 -ExtraBreakdown state -ExtraBreakdown state 时只出一次小节。
+    $extra = @(Expand-ListArg -Value $ExtraBreakdown | Select-Object -Unique)
     $allowedBy = @('interface', 'thread', 'state')
     foreach ($by in $extra) {
         if ($allowedBy -notcontains $by) { throw ("-ExtraBreakdown 只支持 " + ($allowedBy -join ' / ') + "，收到：$by") }
@@ -119,11 +120,28 @@ try {
     # 失败只告警不拦——索引是加分项，报告已经生成成功了。
     try {
         $indexPath = Join-Path (Split-Path -Parent $Out) 'index.csv'
+        # 索引表头是跨版本契约：早期版本列更少。旧表头不会被当成数据行读进来，
+        # 发现不一致时把旧行按列名映射到最新表头后整表重写，旧行不丢、新行继续追加。
+        $indexHeaders = @('时间', '导出包', '起始', '结束', '调用次数', 'Top轮询者', '次每分', '频率口径', '设备', '明迹版本')
+
+        function ConvertTo-IndexLine {
+            param([string[]]$Headers, $Row)
+            $cells = foreach ($h in $Headers) {
+                $val = ''
+                if ($Row.PSObject.Properties.Name -contains $h) { $val = Format-Plain $Row.$h }
+                $text = "$val"
+                if ($text -match '[",\r\n]') { $text = '"' + ($text -replace '"', '""') + '"' }
+                $text
+            }
+            return ($cells -join ',')
+        }
+
         $topPoll = $null
         $pollingIndex = @(Get-PollingCandidates -Export $data -Config $config -Basis $basis)
         if ($pollingIndex.Count -gt 0) { $topPoll = $pollingIndex[0] }
         $totalCallsIndex = 0
         foreach ($row in $data.Calls) { $totalCallsIndex += [int]$row.count }
+        $appVersion = if ($deviceInfo -and "$($deviceInfo.AppVersion)") { "$($deviceInfo.AppVersion)" } else { '未采集' }
         $indexRow = [pscustomobject]@{
             时间       = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
             导出包     = Split-Path -Leaf $data.Directory
@@ -134,20 +152,47 @@ try {
             次每分     = if ($topPoll) { $topPoll.PerMinute } else { '' }
             频率口径   = $basis
             设备       = if ($deviceInfo -and "$($deviceInfo.Device)") { $deviceInfo.Device } else { '未采集' }
-            明迹版本   = if ($deviceInfo) { "$($deviceInfo.AppVersion)" } else { '' }
+            明迹版本   = $appVersion
         }
         $utf8Bom = New-Object System.Text.UTF8Encoding($true)
         $exists = Test-Path -LiteralPath $indexPath
-        if (-not $exists) {
-            [System.IO.File]::WriteAllText($indexPath, (($indexRow.PSObject.Properties.Name -join ',') + "`r`n"), $utf8Bom)
+        $oldHeaderLine = ''
+        if ($exists) {
+            $reader = New-Object System.IO.StreamReader($indexPath, $true)
+            try {
+                $oldHeaderLine = $reader.ReadLine()
+                if ($null -eq $oldHeaderLine) { $oldHeaderLine = '' }
+            } finally { $reader.Dispose() }
+            $oldHeaderLine = $oldHeaderLine.TrimStart([char]0xFEFF).Trim()
         }
-        $line = ($indexRow.PSObject.Properties | ForEach-Object {
-            $v = Format-Plain $_.Value
-            if ($v -match '[",\r\n]') { $v = '"' + ($v -replace '"', '""') + '"' }
-            $v
-        }) -join ','
-        [System.IO.File]::AppendAllText($indexPath, ($line + "`r`n"), $utf8Bom)
-        Write-LabNote ('已追加索引行 ' + $indexPath)
+        $canonicalLine = ($indexHeaders -join ',')
+        if (-not $exists -or $oldHeaderLine -eq '') {
+            $text = $canonicalLine + "`r`n" + (ConvertTo-IndexLine -Headers $indexHeaders -Row $indexRow) + "`r`n"
+            [System.IO.File]::WriteAllText($indexPath, $text, $utf8Bom)
+            Write-LabNote ('已写入索引 ' + $indexPath)
+        } elseif ($oldHeaderLine -eq $canonicalLine) {
+            $line = ConvertTo-IndexLine -Headers $indexHeaders -Row $indexRow
+            [System.IO.File]::AppendAllText($indexPath, ($line + "`r`n"), $utf8Bom)
+            Write-LabNote ('已追加索引行 ' + $indexPath)
+        } else {
+            $oldHeaders = @($oldHeaderLine -split ',' | ForEach-Object { $_.Trim().Trim('"') })
+            $targetHeaders = @($indexHeaders)
+            foreach ($h in $oldHeaders) {
+                if ($h -and ($targetHeaders -notcontains $h)) { $targetHeaders += $h }
+            }
+            $oldRows = @(Import-Csv -LiteralPath $indexPath -Encoding UTF8)
+            $sb = New-Object System.Text.StringBuilder
+            [void]$sb.Append($targetHeaders -join ',')
+            [void]$sb.Append("`r`n")
+            foreach ($oldRow in $oldRows) {
+                [void]$sb.Append((ConvertTo-IndexLine -Headers $targetHeaders -Row $oldRow))
+                [void]$sb.Append("`r`n")
+            }
+            [void]$sb.Append((ConvertTo-IndexLine -Headers $targetHeaders -Row $indexRow))
+            [void]$sb.Append("`r`n")
+            [System.IO.File]::WriteAllText($indexPath, $sb.ToString(), $utf8Bom)
+            Write-LabNote ('索引表头已从旧版升级为 ' + ($targetHeaders.Count) + ' 列并迁移 ' + $oldRows.Count + ' 条旧行：' + $indexPath)
+        }
     } catch {
         Write-Warning ('索引写入失败（不影响报告）：' + $_.Exception.Message)
     }

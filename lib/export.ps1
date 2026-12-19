@@ -66,6 +66,21 @@ function Expand-ExportPackage {
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     try {
+        # 解压前先校验 zip 条目路径：拒绝 ../ 或绝对路径（Zip Slip）。.NET Framework（5.1）的
+        # ExtractToDirectory 各版本对路径穿越的防护不一致，自己判一遍最稳。
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($resolved)
+        try {
+            $rootFull = [System.IO.Path]::GetFullPath($target).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+            foreach ($entry in $archive.Entries) {
+                if ([string]::IsNullOrEmpty($entry.FullName)) { continue }
+                $destFull = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($target, $entry.FullName))
+                if (-not $destFull.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    throw ("zip 内含越界路径（拒绝解压）：" + $entry.FullName)
+                }
+            }
+        } finally {
+            $archive.Dispose()
+        }
         [System.IO.Compression.ZipFile]::ExtractToDirectory($resolved, $target)
     } catch {
         # 只有「文件不是有效 zip」才能怪到截断头上；目录已存在、磁盘满、权限不足要说清是别的原因，
@@ -75,6 +90,10 @@ function Expand-ExportPackage {
         $inner = $_.Exception.InnerException
         $reason = "$($_.Exception.Message)"
         $innerMsg = if ($inner) { "$($inner.Message)" } else { '' }
+        if (($reason + ' ' + $innerMsg) -match '越界路径') {
+            Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
+            throw ("解压失败：" + $resolved + "`n" + $reason + "`n" + '包内条目指向解压目录之外（../ 或绝对路径），已拒绝解压。')
+        }
         $isCorrupt = ($inner -is [System.IO.InvalidDataException]) -or
             ($reason + ' ' + $innerMsg) -match 'not a valid zip|End of Central Directory|找不到中央目录|中央目录结尾|corrupt|CRC'
         $hint = if ($isCorrupt) { '包里像是缺了结尾（End of Central Directory），通常是手机上还没写完就 adb pull，或下载被中断。重新导出一次再拉。' } else { '这不是包损坏导致的（见上面的原始错误），常见原因：目标目录已存在同名文件、磁盘空间不足、文件被占用。' }

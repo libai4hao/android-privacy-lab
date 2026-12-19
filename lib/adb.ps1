@@ -42,7 +42,9 @@ function Resolve-DeviceSerial {
 
     if (-not [string]::IsNullOrWhiteSpace($Config.Settings.DeviceSerial)) { return $Config.Settings.DeviceSerial }
 
-    $raw = @(& $AdbPath devices | Select-Object -Skip 1 | Where-Object { -not [string]::IsNullOrWhiteSpace("$_") })
+    # 走带超时的子进程执行：adb 卡住（设备掉线、daemon 异常）时不会把整条脚本拖死。
+    $devicesResult = Invoke-ProcessCapture -FilePath $AdbPath -ArgumentList @('devices') -TimeoutSec 15 -Label 'adb devices'
+    $raw = @($devicesResult.Lines | Select-Object -Skip 1 | Where-Object { -not [string]::IsNullOrWhiteSpace("$_") })
     $devices = @($raw | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] })
     if ($devices.Count -eq 1) { return $devices[0] }
     if ($devices.Count -eq 0) {
@@ -58,15 +60,102 @@ function Resolve-DeviceSerial {
     throw ("有多台设备在线（" + ($devices -join ', ') + '），请在 config/local.psd1 里指定 DeviceSerial。')
 }
 
+function ConvertTo-ProcessArgument {
+    <# 按 Windows 命令行规则给单个参数加引号：含空白/双引号时包双引号，内部反斜杠与双引号按规则转义。 #>
+    param([AllowEmptyString()][string]$Value)
+    $text = "$Value"
+    if ($text.Length -eq 0) { return '""' }
+    if ($text -notmatch '[\s"]') { return $text }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $backslashes = 0
+    foreach ($ch in $text.ToCharArray()) {
+        if ($ch -eq '\') { $backslashes++; continue }
+        if ($ch -eq '"') {
+            if ($backslashes -gt 0) { [void]$sb.Append([char]'\', [int](2 * $backslashes + 1)) } else { [void]$sb.Append('\') }
+            [void]$sb.Append('"')
+            $backslashes = 0
+            continue
+        }
+        if ($backslashes -gt 0) {
+            [void]$sb.Append([char]'\', [int]$backslashes)
+            $backslashes = 0
+        }
+        [void]$sb.Append($ch)
+    }
+    if ($backslashes -gt 0) { [void]$sb.Append([char]'\', [int](2 * $backslashes)) }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
+
+function Invoke-ProcessCapture {
+    <#
+        带超时的同步子进程执行，返回 { ExitCode; Lines; StdOut; StdErr }；超时直接 throw。
+        为什么不用 & 直接调 + 管道捕获：
+          · 管道捕获在 adb 首次拉起 daemon 时会挂死——server 继承了 stdout/stderr 管道句柄，
+            读取端等不到 EOF（实测离线自检挂起 >7 分钟）。
+          · 这里把 stdout/stderr 重定向到临时文件，只等客户端进程退出；daemon 即使继承了文件句柄
+            也堵不住我们，读出来的内容照常返回。
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [AllowEmptyCollection()][string[]]$ArgumentList = @(),
+        [int]$TimeoutSec = 30,
+        [string]$Label = '子进程'
+    )
+    if ($TimeoutSec -lt 1) { $TimeoutSec = 1 }
+    $argString = (@($ArgumentList | ForEach-Object { ConvertTo-ProcessArgument ([string]$_) }) -join ' ')
+    $token = [guid]::NewGuid().ToString('N')
+    $outFile = Join-Path ([System.IO.Path]::GetTempPath()) ("lab-proc-$token.out")
+    $errFile = Join-Path ([System.IO.Path]::GetTempPath()) ("lab-proc-$token.err")
+    $proc = $null
+    try {
+        $proc = Start-Process -FilePath $FilePath -ArgumentList $argString -NoNewWindow -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        # PS 5.1 的怪癖：Start-Process -PassThru 返回的对象在退出后 ExitCode 是 $null，
+        # 先碰一次 Handle 把进程句柄缓存住，之后 ExitCode 才读得到（PS 7 无此问题，碰一下也无害）。
+        $null = $proc.Handle
+        if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+            try { $proc.Kill() } catch { Write-Verbose ('终止超时子进程失败：' + $_.Exception.Message) }
+            try { [void]$proc.WaitForExit(2000) } catch { Write-Verbose ('等待超时子进程退出失败：' + $_.Exception.Message) }
+            throw ($Label + ' 超时（超过 ' + $TimeoutSec + ' 秒未返回），已终止。')
+        }
+        $proc.WaitForExit()
+        $exitCode = $proc.ExitCode
+
+        $outText = if (Test-Path -LiteralPath $outFile) { [System.IO.File]::ReadAllText($outFile, [System.Text.Encoding]::UTF8) } else { '' }
+        $errText = if (Test-Path -LiteralPath $errFile) { [System.IO.File]::ReadAllText($errFile, [System.Text.Encoding]::UTF8) } else { '' }
+        $lines = New-Object System.Collections.Generic.List[string]
+        # stdout 在前、stderr 在后：getprop/setting 取第一行时优先拿到真实输出，错误行仍留在后面供 Test-AdbError 识别。
+        foreach ($block in @($outText, $errText)) {
+            foreach ($line in ($block -split "`r?`n")) {
+                if ($line -ne '') { $lines.Add($line) }
+            }
+        }
+        return [pscustomobject]@{
+            ExitCode = $exitCode
+            Lines    = $lines.ToArray()
+            StdOut   = $outText
+            StdErr   = $errText
+        }
+    } finally {
+        if ($proc) { try { $proc.Dispose() } catch { Write-Verbose ('释放子进程句柄失败：' + $_.Exception.Message) } }
+        foreach ($f in @($outFile, $errFile)) {
+            if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+        }
+    }
+}
+
 function Invoke-Adb {
-    <# 执行 adb -s <serial> <Args>，返回标准输出行数组。 #>
+    <# 执行 adb -s <serial> <Args>，返回标准输出行数组（含 stderr 行，交给 Test-AdbError 判别）；超时抛出。 #>
     param(
         [Parameter(Mandatory = $true)][string]$AdbPath,
         [Parameter(Mandatory = $true)][string]$Serial,
-        [Parameter(Mandatory = $true)][string[]]$Arguments
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [int]$TimeoutSec = 30
     )
-    $out = & $AdbPath -s $Serial @Arguments 2>&1
-    return @($out | ForEach-Object { "$_" })
+    $result = Invoke-ProcessCapture -FilePath $AdbPath -ArgumentList (@('-s', $Serial) + @($Arguments)) -TimeoutSec $TimeoutSec -Label 'adb'
+    return @($result.Lines)
 }
 
 function Test-AdbError {

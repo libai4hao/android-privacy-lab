@@ -39,7 +39,7 @@ function New-AdbStub {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Responses 被内层脚本块闭包捕获；AdbPath/Serial 保持与 Invoke-Adb 调用形状一致')]
     param([Parameter(Mandatory = $true)][hashtable]$Responses)
     return {
-        param($AdbPath, $Serial, $Arguments)
+        param($AdbPath, $Serial, $Arguments, $TimeoutSec)
         $cmd = (($Arguments -join ' ') -replace "'", '')
         foreach ($key in $Responses.Keys) {
             if ($cmd -match [regex]::Escape("$key")) { return @($Responses[$key]) }

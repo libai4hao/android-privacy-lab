@@ -25,3 +25,21 @@ $abConn = Compare-LabWindows -Export $export -Layer connections `
 Test-Assert -Name '连接层 A 窗口 sockets' -Actual $abConn.Summary.TotalA -Expected 2
 Test-Assert -Name '连接层 B 窗口 sockets' -Actual $abConn.Summary.TotalB -Expected 1
 Test-Assert -Name '连接层报告表头用目标' -Actual ((Format-AbReport -Result $abConn -LabelA '改前' -LabelB '改后') -like '*| uid | 目标 |*') -Expected $true
+
+# 表格单元格必须转义竖线：进程/方法名里带 | 时不能把 Markdown 列切断。
+$pipeResult = [pscustomobject]@{
+    Layer   = 'calls'
+    Summary = [pscustomobject]@{
+        MinutesA = 1; MinutesB = 1; TotalA = 1; TotalB = 2
+        RateA = 1; RateB = 2
+        WindowAStart = '2026-12-14 10:00'; WindowAEnd = '2026-12-14 10:01'
+        WindowBStart = '2026-12-14 10:01'; WindowBEnd = '2026-12-14 10:02'
+    }
+    Rows    = @(
+        [pscustomobject]@{ Process = 'proc|a'; Interface = 'I'; Method = 'm|n'; RateA = 1; RateB = 2; Delta = 1; ChangePct = 100 }
+    )
+}
+$pipeText = Format-AbReport -Result $pipeResult -LabelA 'A' -LabelB 'B'
+Test-Assert -Name 'AB 表格进程转义竖线' -Actual ($pipeText -like '*proc\|a*') -Expected $true
+Test-Assert -Name 'AB 表格接口方法转义竖线' -Actual ($pipeText -like '*I.m\|n*') -Expected $true
+Test-Assert -Name 'AB 表格列数不膨胀' -Actual (($pipeText -split "`r?`n" | Where-Object { $_ -like '*proc\|a*' } | Select-Object -First 1) -split '(?<!\\)\|').Count -Expected 8

@@ -18,6 +18,13 @@ function Get-Median {
     return ([double]$sorted[$mid - 1] + [double]$sorted[$mid]) / 2.0
 }
 
+function ConvertTo-MarkdownCell {
+    <# 表格单元格转义：竖线会把列切断；顺带把换行压成空格，避免一行表格被拆成两行。 #>
+    param([AllowNull()]$Value)
+    if ($null -eq $Value) { return '' }
+    return (("$Value" -replace '\|', '\|') -replace '\r?\n', ' ')
+}
+
 function New-MarkdownTable {
     <# 由对象数组渲染 Markdown 表格；$Columns 为「表头=属性名」的有序哈希。 #>
     param(
@@ -35,7 +42,7 @@ function New-MarkdownTable {
             $prop = $Columns[$key]
             $value = $row.$prop
             if ($null -eq $value) { $value = '' }
-            $cells += ("$value" -replace '\|', '\|')
+            $cells += ConvertTo-MarkdownCell -Value $value
         }
         [void]$sb.AppendLine('| ' + ($cells -join ' | ') + ' |')
     }

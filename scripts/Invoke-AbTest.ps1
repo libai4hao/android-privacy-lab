@@ -67,11 +67,26 @@ try {
     # 先落到具体时间点再校验长度：只写时分时按导出包自己的日期补，不看今天。
     $winA = Resolve-TimeWindow -Start $WindowAStart -End $WindowAEnd -Export $data
     $winB = Resolve-TimeWindow -Start $WindowBStart -End $WindowBEnd -Export $data
-    $la = ((ConvertTo-LabDateTime $winA.End) - (ConvertTo-LabDateTime $winA.Start)).TotalMinutes
-    $lb = ((ConvertTo-LabDateTime $winB.End) - (ConvertTo-LabDateTime $winB.Start)).TotalMinutes
+    $aStartDt = ConvertTo-LabDateTime $winA.Start
+    $aEndDt = ConvertTo-LabDateTime $winA.End
+    $bStartDt = ConvertTo-LabDateTime $winB.Start
+    $bEndDt = ConvertTo-LabDateTime $winB.End
+    $la = ($aEndDt - $aStartDt).TotalMinutes
+    $lb = ($bEndDt - $bStartDt).TotalMinutes
     $minMinutes = [double]$config.Settings.MinWindowMinutes
     if ($la -lt $minMinutes -or $lb -lt $minMinutes) {
-        Write-Warning ("窗口偏短（A=" + $la + " 分钟, B=" + $lb + " 分钟），低于建议的 " + $minMinutes + " 分钟，噪声会盖住信号。")
+        Write-Warning ("窗口偏短（A=" + (Format-Plain ([Math]::Round($la, 1))) + " 分钟, B=" + (Format-Plain ([Math]::Round($lb, 1))) + " 分钟），低于建议的 " + (Format-Plain $minMinutes) + " 分钟，噪声会盖住信号。")
+    }
+    if ([Math]::Abs($la - $lb) -gt 0.01) {
+        Write-Warning ("两个窗口长度不一致（A=" + (Format-Plain ([Math]::Round($la, 1))) + " 分钟, B=" + (Format-Plain ([Math]::Round($lb, 1))) + " 分钟）：总数不可直接比，只看频率变化率，并留意窗口长度差。")
+    }
+    $overlapStart = if ($aStartDt -gt $bStartDt) { $aStartDt } else { $bStartDt }
+    $overlapEnd = if ($aEndDt -lt $bEndDt) { $aEndDt } else { $bEndDt }
+    $overlapMinutes = ($overlapEnd - $overlapStart).TotalMinutes
+    if ($overlapMinutes -gt 0.01) {
+        Write-Warning ("两个窗口重叠 " + (Format-Plain ([Math]::Round($overlapMinutes, 1))) + " 分钟：重叠段的记录会被 A、B 各算一次，差异会被稀释。")
+    } elseif ($overlapMinutes -lt -0.01) {
+        Write-Warning ("两个窗口不紧邻（中间隔了 " + (Format-Plain ([Math]::Round([Math]::Abs($overlapMinutes), 1))) + " 分钟）：间隔时段的状态变化会混进差异，尽量让 B 紧接在 A 后面。")
     }
 
     $result = Compare-LabWindows -Export $data `

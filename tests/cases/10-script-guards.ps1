@@ -63,6 +63,61 @@ Test-Assert -Name '外部目录照样出报告' -Actual (Test-Path -LiteralPath 
 $noDevReport = Join-Path $keepDir 'report-nodevice.md'
 & $analyzeScript -Export $expanded -Out $noDevReport -NoDevice -ErrorAction Stop 6>$null | Out-Null
 Test-Assert -Name '-NoDevice 也能出报告' -Actual ((Test-Path -LiteralPath $noDevReport) -and ([System.IO.File]::ReadAllText($noDevReport) -like '*设备：未采集*')) -Expected $true
+
+# index.csv 跨版本兼容：旧表头（列更少）要升级为最新列并保留旧行；无设备时明迹版本写「未采集」。
+$indexDir = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-index-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $indexDir -Force | Out-Null
+$legacyIndex = Join-Path $indexDir 'index.csv'
+$utf8Bom = New-Object System.Text.UTF8Encoding($true)
+[System.IO.File]::WriteAllText($legacyIndex, ("时间,导出包,调用次数,设备`r`n" + "2026-01-01 00:00:00,old.zip,123,旧设备`r`n"), $utf8Bom)
+$idxReport1 = Join-Path $indexDir 'r1.md'
+& $analyzeScript -Export $expanded -Out $idxReport1 -NoDevice -ExtraBreakdown 'state,state' -ErrorAction Stop 6>$null | Out-Null
+$idxReport2 = Join-Path $indexDir 'r2.md'
+& $analyzeScript -Export $expanded -Out $idxReport2 -NoDevice -ErrorAction Stop 6>$null | Out-Null
+$idxText = [System.IO.File]::ReadAllText($legacyIndex, [System.Text.Encoding]::UTF8)
+$idxLines = @($idxText -split "`r?`n" | Where-Object { $_ -ne '' })
+Test-Assert -Name '旧表头升级为 10 列' -Actual ($idxLines[0] -eq '时间,导出包,起始,结束,调用次数,Top轮询者,次每分,频率口径,设备,明迹版本') -Expected $true
+Test-Assert -Name '旧行按列名迁移保留' -Actual ($idxLines[1] -eq '2026-01-01 00:00:00,old.zip,,,123,,,,旧设备,') -Expected $true
+Test-Assert -Name '升级后新行继续追加' -Actual ($idxLines.Count -eq 4) -Expected $true
+Test-Assert -Name '无设备时明迹版本标未采集' -Actual ($idxLines[2] -like '*,未采集,未采集') -Expected $true
+Test-Assert -Name 'ExtraBreakdown 重复值只出一次小节' -Actual (([regex]::Matches([System.IO.File]::ReadAllText($idxReport1), '调用维度：state')).Count) -Expected 1
+Remove-Item -LiteralPath $indexDir -Recurse -Force -ErrorAction SilentlyContinue
+
+# adb / 子进程统一超时与参数转义。
+$psExe = (Get-Process -Id $PID).Path
+Test-Assert -Name '子进程参数含空格加引号' -Actual (ConvertTo-ProcessArgument 'a b') -Expected '"a b"'
+Test-Assert -Name '子进程参数空串加引号' -Actual (ConvertTo-ProcessArgument '') -Expected '""'
+Test-Assert -Name '子进程参数引号转义' -Actual (ConvertTo-ProcessArgument 'a"b') -Expected '"a\"b"'
+$capEcho = Invoke-ProcessCapture -FilePath $env:ComSpec -ArgumentList @('/c', 'echo', 'hi-there') -TimeoutSec 15 -Label 'echo-test'
+Test-Assert -Name '子进程输出与退出码捕获' -Actual (($capEcho.ExitCode -eq 0) -and (@($capEcho.Lines | Where-Object { $_.Trim() -eq 'hi-there' }).Count -eq 1)) -Expected $true
+$slowMsg = ''
+try {
+    Invoke-ProcessCapture -FilePath $psExe -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 5') -TimeoutSec 1 -Label 'sleep-test' | Out-Null
+} catch { $slowMsg = "$($_.Exception.Message)" }
+Test-Assert -Name '子进程超时被终止并报错' -Actual ($slowMsg -like '*sleep-test 超时*') -Expected $true
+
+# A/B 窗口提醒：不等长 / 偏短 / 重叠 / 不紧邻。
+$abWarnDir = Join-Path ([System.IO.Path]::GetTempPath()) ('lab-abwarn-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $abWarnDir -Force | Out-Null
+$warnEqual = @()
+& $abScript -Export $sample -WindowAStart '10:00' -WindowAEnd '10:02' -WindowBStart '10:02' -WindowBEnd '10:04' -Out (Join-Path $abWarnDir 'eq.md') -WarningVariable warnEqual -WarningAction SilentlyContinue 6>$null | Out-Null
+$equalWarnText = ($warnEqual | ForEach-Object { "$_" }) -join ' | '
+Test-Assert -Name 'AB 等长紧邻不报长度/重叠告警' -Actual (($equalWarnText -notlike '*长度不一致*') -and ($equalWarnText -notlike '*重叠*') -and ($equalWarnText -notlike '*不紧邻*')) -Expected $true
+$warnUnequal = @()
+& $abScript -Export $sample -WindowAStart '10:00' -WindowAEnd '10:02' -WindowBStart '10:02' -WindowBEnd '10:03' -Out (Join-Path $abWarnDir 'unequal.md') -WarningVariable warnUnequal -WarningAction SilentlyContinue 6>$null | Out-Null
+$unequalWarnText = ($warnUnequal | ForEach-Object { "$_" }) -join ' | '
+Test-Assert -Name 'AB 不等长告警' -Actual ($unequalWarnText -like '*长度不一致*') -Expected $true
+Test-Assert -Name 'AB 窗口偏短告警' -Actual ($unequalWarnText -like '*偏短*') -Expected $true
+$warnOverlap = @()
+& $abScript -Export $sample -WindowAStart '10:00' -WindowAEnd '10:02' -WindowBStart '10:01' -WindowBEnd '10:03' -Out (Join-Path $abWarnDir 'overlap.md') -WarningVariable warnOverlap -WarningAction SilentlyContinue 6>$null | Out-Null
+$overlapWarnText = ($warnOverlap | ForEach-Object { "$_" }) -join ' | '
+Test-Assert -Name 'AB 窗口重叠告警' -Actual ($overlapWarnText -like '*重叠*') -Expected $true
+$warnGap = @()
+& $abScript -Export $sample -WindowAStart '10:00' -WindowAEnd '10:02' -WindowBStart '10:03' -WindowBEnd '10:05' -Out (Join-Path $abWarnDir 'gap.md') -WarningVariable warnGap -WarningAction SilentlyContinue 6>$null | Out-Null
+$gapWarnText = ($warnGap | ForEach-Object { "$_" }) -join ' | '
+Test-Assert -Name 'AB 窗口不紧邻告警' -Actual ($gapWarnText -like '*不紧邻*') -Expected $true
+Test-Assert -Name 'AB 不紧邻报出间隔分钟' -Actual ($gapWarnText -like '*隔了 1 分钟*') -Expected $true
+Remove-Item -LiteralPath $abWarnDir -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $expanded -Recurse -Force -ErrorAction SilentlyContinue
 if ($zipExport.Directory -ne $expanded) { Remove-Item -LiteralPath $zipExport.Directory -Recurse -Force -ErrorAction SilentlyContinue }
 Remove-Item -LiteralPath $keepDir -Recurse -Force -ErrorAction SilentlyContinue

@@ -95,3 +95,27 @@ Test-Assert -Name '设备：设置值 0 原样返回' -Actual (Get-SettingValue 
 Test-Assert -Name '设备：null → $null' -Actual (Get-SettingValue -Namespace 'global' -Key 'wifi_scan_always_enabled' -AdbPath 'stub' -Serial 'x') -Expected $null
 Test-Assert -Name '设备：空输出 → $null' -Actual (Get-SettingValue -Namespace 'secure' -Key 'unset_key' -AdbPath 'stub' -Serial 'x') -Expected $null
 ${function:Invoke-Adb} = $savedInvokeAdb3
+
+# AppOps 快照：区分「无显式设置」（empty）与「读取失败」（failed），New-DeviceReport 文案随之不同。
+$savedInvokeAdb4 = ${function:Invoke-Adb}
+${function:Invoke-Adb} = New-AdbStub @{
+    'pm list packages -d' = @()
+    'dumpsys package com.pkg.none' = @('    User 0: ceDataInode=1 installed=true hidden=false stopped=false enabled=0')
+    'dumpsys package com.pkg.err'  = @('    User 0: ceDataInode=1 installed=true hidden=false stopped=false enabled=0')
+    'am get-standby-bucket com.pkg.none' = @('10')
+    'am get-standby-bucket com.pkg.err'  = @('10')
+    'cmd deviceidle whitelist' = @('system,com.android.systemui,1000')
+    'appops get com.pkg.none'  = @('No operations.')
+    'appops get com.pkg.ops'   = @('FINE_LOCATION: foreground', 'Uid mode: COARSE_LOCATION: ignore')
+    'appops get com.pkg.err'   = @('adb: error: failed to execute: appops get com.pkg.err')
+}
+$snapNone = Get-AppOpsSnapshot -Package 'com.pkg.none' -AdbPath 'stub' -Serial 'x'
+Test-Assert -Name 'AppOps：No operations. → empty' -Actual ($snapNone.Status + '/' + $snapNone.Ops.Count) -Expected 'empty/0'
+$snapOk = Get-AppOpsSnapshot -Package 'com.pkg.ops' -AdbPath 'stub' -Serial 'x'
+Test-Assert -Name 'AppOps：有记录 → ok' -Actual ($snapOk.Status + '/' + $snapOk.Ops.Count) -Expected 'ok/2'
+$snapErr = Get-AppOpsSnapshot -Package 'com.pkg.err' -AdbPath 'stub' -Serial 'x'
+Test-Assert -Name 'AppOps：adb 报错 → failed' -Actual $snapErr.Status -Expected 'failed'
+$devReport = New-DeviceReport -AdbPath 'stub' -Serial 'x' -Packages @('com.pkg.none', 'com.pkg.err') -WithAppOps
+Test-Assert -Name '设备报告：无显式设置文案' -Actual ($devReport -like '*| ``com.pkg.none`` | _无显式设置_ |*') -Expected $true
+Test-Assert -Name '设备报告：读取失败文案' -Actual ($devReport -like '*| ``com.pkg.err`` | _读取失败_ |*') -Expected $true
+${function:Invoke-Adb} = $savedInvokeAdb4

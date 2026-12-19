@@ -49,9 +49,12 @@ if (-not $Name) {
     # 系统存档器会把包存到用户选的目录（实测常落在「我的文件」这类带空格的目录），
     # 只盯根目录会漏，所以在 DeviceExportDir 下找 3 层，按 mtime 取最新。
     # 明迹新包叫 mingji-*.zip，旧版揪咪叫 jiumi-*.zip，两种都认（见 ExportFilePatterns）。
-    $nameExpr = ($exportPatterns | ForEach-Object { "-name '" + $_ + "'" }) -join ' -o '
+    # 文件名通配来自配置，但同样走统一转义：以后配置里出现空格/单引号也不会把远端命令拼坏。
+    $nameExpr = ($exportPatterns | ForEach-Object { '-name ' + (ConvertTo-RemoteArg $_) }) -join ' -o '
     $findCmd = 'find -L ' + (ConvertTo-RemoteArg $exportDir) + ' -maxdepth 3 -type f \( ' + $nameExpr + ' \) 2>/dev/null'
-    $listing = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', $findCmd)
+    $adbTimeout = [int]$config.Settings.AdbTimeoutSec
+    $adbPullTimeout = [int]$config.Settings.AdbPullTimeoutSec
+    $listing = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', $findCmd) -TimeoutSec $adbTimeout
     $candidates = @($listing | Where-Object { Test-ExportFileName -Name "$_" -Patterns $exportPatterns } | ForEach-Object { "$_".Trim() })
     if ($candidates.Count -eq 0) {
         throw ("手机上没找到导出包（在 $exportDir 下 3 层内找 " + ($exportPatterns -join ' / ') + '）。先在明迹里导出一次，或用 -Name 指定完整路径。')
@@ -60,7 +63,7 @@ if (-not $Name) {
     $bestTime = -1
     foreach ($c in $candidates) {
         $mtimeCmd = 'stat -c %Y ' + (ConvertTo-RemoteArg $c) + ' 2>/dev/null'
-        $mtime = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', $mtimeCmd) | Select-Object -First 1
+        $mtime = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', $mtimeCmd) -TimeoutSec $adbTimeout | Select-Object -First 1
         $ts = 0
         if ("$mtime" -match '(\d{9,})') { $ts = [long]$Matches[1] }
         if ($ts -gt $bestTime) { $bestTime = $ts; $best = $c }
@@ -70,17 +73,17 @@ if (-not $Name) {
 }
 
 $devicePath = if ($Name.StartsWith('/')) { $Name } else { "$exportDir/$Name" }
-$sizeLine = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('ls -l ' + (ConvertTo-RemoteArg $devicePath)))
+$sizeLine = Invoke-Adb -AdbPath $adb -Serial $serial -Arguments @('shell', ('ls -l ' + (ConvertTo-RemoteArg $devicePath))) -TimeoutSec $adbTimeout
 if ("$sizeLine" -match 'No such file') { throw "手机上不存在：$devicePath" }
 
 # 刚导出完时文件还在增长，早拉会得到截断的 zip。等连续两次大小一致再拉（最多等 20 秒）。
 # 大小先按 `ls -l` 的文本解析；不同 ROM 的列顺序/时间格式不一样，解析不出时退回 `stat -c %s`。
 function Get-RemoteSize {
-    param([string]$AdbPath, [string]$Serial, [string]$Path)
-    $line = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('ls -l ' + (ConvertTo-RemoteArg $Path)))
+    param([string]$AdbPath, [string]$Serial, [string]$Path, [int]$TimeoutSec = 30)
+    $line = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('ls -l ' + (ConvertTo-RemoteArg $Path))) -TimeoutSec $TimeoutSec
     $text = "$line"
     if ($text -match '\s(\d+)\s+\d{4}-\d{2}-\d{2}') { return [long]$Matches[1] }
-    $stat = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('stat -c %s ' + (ConvertTo-RemoteArg $Path)))
+    $stat = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('stat -c %s ' + (ConvertTo-RemoteArg $Path))) -TimeoutSec $TimeoutSec
     $statText = "$stat".Trim()
     if ($statText -match '^(\d+)$') { return [long]$Matches[1] }
     return -1
@@ -91,7 +94,7 @@ $attempts = [Math]::Max(2, [int][Math]::Ceiling($WaitSeconds / 2.0))
 $prev = -2
 $stable = $false
 for ($i = 0; $i -lt $attempts; $i++) {
-    $now = Get-RemoteSize -AdbPath $adb -Serial $serial -Path $devicePath
+    $now = Get-RemoteSize -AdbPath $adb -Serial $serial -Path $devicePath -TimeoutSec $adbTimeout
     if ($now -gt 0 -and $now -eq $prev) { $stable = $true; break }
     $prev = $now
     Start-Sleep -Seconds 2
@@ -109,9 +112,12 @@ $localZip = Join-Path $work $fileName
 # 上一次 -Keep 可能留下同名文件：先删掉，否则这次 pull 失败时会去解压那个旧包，分析结果对不上手机。
 if (Test-Path -LiteralPath $localZip) { Remove-Item -LiteralPath $localZip -Force }
 Write-LabNote ("拉取 " + $devicePath + " → " + $localZip)
-& $adb -s $serial pull $devicePath $localZip | Out-Null
-if ($LASTEXITCODE -ne 0) { throw ("adb pull 退出码 " + $LASTEXITCODE + "：" + $devicePath + " → " + $localZip) }
-if (-not (Test-Path -LiteralPath $localZip)) { throw "pull 失败：$localZip" }
+$pull = Invoke-ProcessCapture -FilePath $adb -ArgumentList @('-s', $serial, 'pull', $devicePath, $localZip) -TimeoutSec $adbPullTimeout -Label 'adb pull'
+if ($pull.ExitCode -ne 0) {
+    $detail = ($pull.Lines -join ' | ').Trim()
+    throw ("adb pull 退出码 " + $pull.ExitCode + "：" + $devicePath + " → " + $localZip + $(if ($detail) { "（" + $detail + "）" } else { '' }))
+}
+if (-not (Test-Path -LiteralPath $localZip)) { throw "pull 完成但本地文件不存在：$localZip" }
 $localLength = (Get-Item -LiteralPath $localZip).Length
 if ($prev -gt 0 -and $localLength -ne $prev) {
     Write-Warning ("本地文件 " + $localLength + " 字节，与远端读到的 " + $prev + " 字节不一致，可能被截断；解压会失败或数据不全。")

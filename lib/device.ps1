@@ -224,14 +224,33 @@ function ConvertFrom-AppOpsText {
 }
 
 function Get-AppOpsSnapshot {
-    <# 解析 appops get <pkg>，返回有序字典（op → @{ Mode; LastUse; RejectTime }）。 #>
+    <#
+        解析 appops get <pkg>，返回 { Ops; Status; Error }：
+          · Status = ok     有显式设置过的 op，Ops 是 op → @{ Mode; LastUse; RejectTime }
+          · Status = empty  命令跑通但包没有任何显式设置（输出 'No operations.' 或空）
+          · Status = failed adb 报错或输出无法解析，Error 带原始输出
+        「无显式设置」和「读取失败」语义完全不同，不能都拿空字典冒充。
+    #>
     param(
         [Parameter(Mandatory = $true)][string]$Package,
         [Parameter(Mandatory = $true)][string]$AdbPath,
         [Parameter(Mandatory = $true)][string]$Serial
     )
-    $lines = Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('appops get ' + (ConvertTo-RemoteArg $Package)))
-    return (ConvertFrom-AppOpsText -Lines $lines)
+    $lines = @(Invoke-Adb -AdbPath $AdbPath -Serial $Serial -Arguments @('shell', ('appops get ' + (ConvertTo-RemoteArg $Package))))
+    $err = Test-AdbError -Lines $lines
+    if ($err) {
+        return [pscustomobject]@{ Ops = @{}; Status = 'failed'; Error = "$err" }
+    }
+    $table = ConvertFrom-AppOpsText -Lines $lines
+    if ($table.Count -gt 0) {
+        return [pscustomobject]@{ Ops = $table; Status = 'ok'; Error = '' }
+    }
+    $nonEmpty = @($lines | Where-Object { -not [string]::IsNullOrWhiteSpace("$_") })
+    $saysNone = @($nonEmpty | Where-Object { "$_" -match 'No operations\.' }).Count -gt 0
+    if ($nonEmpty.Count -eq 0 -or $saysNone) {
+        return [pscustomobject]@{ Ops = $table; Status = 'empty'; Error = '' }
+    }
+    return [pscustomobject]@{ Ops = $table; Status = 'failed'; Error = ($nonEmpty -join ' | ') }
 }
 
 function Get-SettingValue {
@@ -313,13 +332,18 @@ function New-DeviceReport {
         [void]$sb.AppendLine('| 包名 | op | 生效模式 | 最近使用 | 最近被拒 |')
         [void]$sb.AppendLine('| --- | --- | --- | --- | --- |')
         foreach ($pkg in $Packages) {
-            $ops = Get-AppOpsSnapshot -Package $pkg -AdbPath $AdbPath -Serial $Serial
-            if ($ops.Count -eq 0) {
+            $snap = Get-AppOpsSnapshot -Package $pkg -AdbPath $AdbPath -Serial $Serial
+            if ($snap.Status -eq 'failed') {
                 [void]$sb.AppendLine('| `' + $pkg + '` | _读取失败_ | - | - | - |')
                 continue
             }
-            foreach ($op in $ops.Keys) {
-                $entry = $ops[$op]
+            if ($snap.Ops.Count -eq 0) {
+                # 包没有任何被显式设置过的 op：系统默认值，不是故障。
+                [void]$sb.AppendLine('| `' + $pkg + '` | _无显式设置_ | - | - | - |')
+                continue
+            }
+            foreach ($op in $snap.Ops.Keys) {
+                $entry = $snap.Ops[$op]
                 [void]$sb.AppendLine('| `' + $pkg + '` | `' + $op + '` | ' + $entry.Mode + ' | ' + $entry.LastUse + ' | ' + $entry.RejectTime + ' |')
             }
         }
